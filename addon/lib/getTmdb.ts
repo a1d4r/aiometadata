@@ -603,6 +603,29 @@ export async function tvCastOverSeasons(id: string | number, language: string, c
   }
 }
 
+/**
+ * Seasons of a series in `language`, straight from TMDB: nothing is cached, the caller's meta
+ * is. [] when no season is asked for; undefined when a request failed, and the caller's meta
+ * is then not cached.
+ */
+export async function tvSeasonsUncached(id: string | number, seasonNumbers: number[], language: string, config: UserConfig): Promise<any[] | undefined> {
+  // append_to_response takes 20 at most
+  const chunks: string[] = [];
+  for (let i = 0; i < seasonNumbers.length; i += 20) {
+    chunks.push(seasonNumbers.slice(i, i + 20).map(number => `season/${number}`).join(','));
+  }
+  try {
+    const replies = await Promise.all(chunks.map(chunk =>
+      makeTmdbRequest(`/tv/${id}`, getApiKey(config), { language, append_to_response: chunk }, 'GET', null, config)));
+    return replies.flatMap(reply => Object.entries(reply || {})
+      .filter(([key]) => key.startsWith('season/'))
+      .map(([, season]) => season));
+  } catch (error: any) {
+    consola.warn(`[TMDB] seasons of tv ${id} in ${language} failed, keeping the episodes as they are: ${error?.message}`);
+    return undefined;
+  }
+}
+
 export async function searchMovie(params: any, config: UserConfig) {
   const startTime = Date.now();
   const query = params.query || 'unknown';
@@ -1216,6 +1239,7 @@ module.exports = {
   movieCredits,
   tvCredits,
   tvCastOverSeasons,
+  tvSeasonsUncached,
   getTmdbImages,
   getWatchProviders,
   selectTmdbImageByLang,

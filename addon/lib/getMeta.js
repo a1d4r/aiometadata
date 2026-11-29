@@ -30,6 +30,7 @@ const { tmdbDetails, tvdbSeriesDetails, tvdbMovieDetails, tvmazeDetails, jikanDe
 const { belongsToCollectionOf } = require('./tmdbCollection');
 const { creatorsOf } = require('./tmdbCreators');
 const { withCastOverSeasons } = require('./tmdbAggregateCast');
+const { ENGLISH, seasonsLackingText, withEnglishText, latestAiredLacksText } = require('./episodeText');
 
 
 const logger = consola.withTag('Meta');
@@ -1675,6 +1676,8 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
     tmdbId: w.id
   })).filter(w => w.name);
   let videos = [];
+  let awaitingEpisodeText = false;
+  let englishSeasonsFailed = false;
   const tmdbSeasons = (seasons || []).filter(season => season.season_number != 0);
   const tmdbSeasonPosters = {};
   tmdbSeasons.forEach(season => {
@@ -1721,7 +1724,7 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
     }
     
     // Extract and combine all season data into an array
-    const seasonDetails = [];
+    let seasonDetails = [];
     seasonResponses.forEach(response => {
       Object.entries(response)
         .filter(([key]) => key.startsWith('season/'))
@@ -1729,6 +1732,10 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
           seasonDetails.push(seasonData);
         });
     });
+    // Melange: an episode TMDB has no name or overview for in this language gets the English
+    // ones. The reply is not cached: the meta is, and the raw seasons would double in Redis.
+    const seasonsInEnglish = moviedb.tvSeasonsUncached(
+      tmdbId, String(language).startsWith('en') ? [] : seasonsLackingText(seasonDetails), ENGLISH, config);
     const isAnimeContent = isAnimeFunc(seriesData, seriesData.genres) || kitsuId || malId;
     logger.debug(`[TmdbSeriesMeta] isAnimeContent: ${isAnimeContent}`);
     
@@ -1806,6 +1813,16 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
       ? await Promise.all(resolvedImdbResults.map(imdbId => idMapper.getCinemetaVideosForImdbSeries(imdbId)))
       : [];
     const nowMs = Date.now();
+    const englishSeasons = await seasonsInEnglish;
+    // Keep as `releasedAt` of the episode below.
+    const airedAt = ep => {
+      const at = ep.air_date ? resolveReleaseTimestamp(ep.air_date, { originCountry: seriesData.origin_country?.[0] }) : null;
+      return at && at.getTime() <= nowMs ? at.getTime() : null;
+    };
+    // Checked before the English text goes in: the meta waits for the translation, not for any text.
+    awaitingEpisodeText = latestAiredLacksText(seasonDetails, airedAt);
+    englishSeasonsFailed = englishSeasons === undefined;
+    seasonDetails = withEnglishText(seasonDetails, englishSeasons || []);
     const videosPromises = seasonDetails.flatMap(season => 
       (season.episodes || []).map(async ep => {
         let episodeId = null; 
@@ -2018,6 +2035,7 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
     released: seriesData.first_air_date ? resolveReleaseTimestamp(seriesData.first_air_date, { originCountry: seriesData.origin_country?.[0] }).toISOString() : null,
     status: seriesData.status,
     _stability: deriveStabilityStamp('tmdb', seriesData, 'series'),
+    ...(awaitingEpisodeText ? { _awaitingEpisodeText: true } : {}),
     _completeness: Utils.classifyTmdbLocalization(seriesData, language, 'series'),
     imdbRating,
     poster: Utils.isPosterRatingEnabled(config) ? posterProxyUrl : poster,
@@ -2040,8 +2058,9 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
   if (runtime) {
     meta.runtime = Utils.parseRunTime(runtime);
   }
-  // A failed aggregate_credits must not pin the latest season cast in the cache for months.
-  return _markDegraded(meta, seasonsCast === undefined);
+  // A failed aggregate_credits must not pin the latest season cast in the cache for months,
+  // and failed English seasons the placeholder names: the cold store keeps a series for up to 180 days.
+  return _markDegraded(meta, seasonsCast === undefined || englishSeasonsFailed);
 }
 
 async function buildTvdbMovieResponse(stremioId, movieData, language, config, userUUID, enrichmentData = {}, isAnime = false) {

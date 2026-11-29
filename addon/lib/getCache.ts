@@ -67,6 +67,7 @@ const { withEpoch, withGlobalEpoch }: any = require('./cacheEpoch');
 const { clampTtlToWarmWindow }: any = require('./catalogWarmWindow');
 const { endPageTtlSeconds }: any = require('./catalogPagination');
 const { clampMetaTtlToAirWindow }: any = require('./metaAirWindow');
+const { EPISODE_TEXT_RECHECK_SECONDS }: any = require('./episodeText');
 const {
   isRefreshAheadEnabled,
   isDueForRefresh,
@@ -1962,6 +1963,12 @@ async function writeMetaComponentsWithConfig({ config, metaId, result, ttl = MET
   const awaitingImdb = !!meta._awaitingImdb;
   delete meta._awaitingImdb;
   if (awaitingImdb) ttl = Math.min(ttl, AWAITING_IMDB_TTL());
+
+  // Melange: its latest aired episode has no text in the config's language yet (episodeText.ts).
+  // The cold store is left alone: it takes only series that ended long ago.
+  const awaitingEpisodeText = !!meta._awaitingEpisodeText;
+  delete meta._awaitingEpisodeText;
+  if (awaitingEpisodeText) ttl = Math.min(ttl, EPISODE_TEXT_RECHECK_SECONDS);
 
   normalizeMetaReleaseAvailability(meta);
 
