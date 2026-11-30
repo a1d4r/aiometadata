@@ -26,6 +26,14 @@ const MATCH_WINDOW_MS = 3 * DAY_MS;
 // One more matched episode always outweighs any spread of dates within the window (up to 4320
 // minutes an episode, so up to ~2 million episodes), and sums stay exact below 2^53.
 const MATCH_WEIGHT = 1e10;
+// Cinemeta puts episodes it has no dates for on one day, seconds apart (Изгой: S6E4 and stand-ins
+// S7E1..S8E4 on 2026-12-21 00:00:00..08). Dates are compared by the minute they fall in, so up to
+// 60 such stand-ins are as far from an episode (seconds would make the latest the closest), and
+// among candidates as far the one with the same season and episode wins, rather than the latest.
+// Half a minute: it never outweighs a minute closer on any one episode, and sums stay exact
+// (multiples of 0.5, below 2^52 with a chain of at most MAX_CANDIDATES matches).
+const SAME_NUMBER_BONUS = 0.5;
+const minuteOf = (t: number) => Math.floor(t / 60000);
 // Dates within the window, all pairs: a weekly show has about one per episode, a daily one seven.
 // Thousands of episodes on one date would make millions; that show skips the date match instead
 // (fillGaps still pairs it by position when both lists are as long, as with no dates at all).
@@ -67,7 +75,8 @@ function chainByDate(a: Ep[], b: Ep[]): Pair[] {
     }
     for (let k = lo; k < byDate.length && byDate[k].date <= date + MATCH_WINDOW_MS; k++) {
       if (candidates.length >= MAX_CANDIDATES) return [];
-      candidates.push({ i, j: byDate[k].j, w: MATCH_WEIGHT - Math.round(Math.abs(byDate[k].date - date) / 60000) });
+      const same = b[byDate[k].j].season === a[i].season && b[byDate[k].j].episode === a[i].episode;
+      candidates.push({ i, j: byDate[k].j, w: MATCH_WEIGHT - Math.abs(minuteOf(byDate[k].date) - minuteOf(date)) + (same ? SAME_NUMBER_BONUS : 0) });
     }
   }
   // Heaviest chain increasing in both i and j: by i, and within one i by j falling, so that one

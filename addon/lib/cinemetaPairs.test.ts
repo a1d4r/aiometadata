@@ -88,6 +88,27 @@ test('a daily show pairs each day with its own day, not a neighbour within the w
     { '1:1': [1, 1], '1:2': [1, 2], '1:3': [1, 3], '1:4': [1, 4], '1:5': [1, 5] });
 });
 
+test('a date tie within the minute goes to the same numbers, not the latest of the tied', () => {
+  // Изгой (tt27301485): Cinemeta puts S6E4 and stand-ins S7E1..S8E4 on one day, seconds apart;
+  // TMDB airs S6E4 that evening and has S7, S8 undated. All nine are as far from it in minutes.
+  // A longer run of stand-ins (an anime with seasons announced) passes second 30 of the minute.
+  const at = (iso: string | null, season: number, episode: number) => ({ id: `tt1:${season}:${episode}`, season, episode, released: iso });
+  for (const [seasons, hour] of [[2, 17], [10, 17], [10, 12]]) {
+    const later = Array.from({ length: seasons * 4 }, (_, n) => [7 + Math.floor(n / 4), 1 + (n % 4)]);
+    const videos = [
+      ...[1, 2, 3, 4].map((e) => at(new Date(Date.UTC(2026, 10, 23 + e * 7, hour)).toISOString(), 6, e)),
+      ...later.map(([s, e]) => at(null, s, e)),
+    ];
+    const cinemeta = [
+      ...[1, 2, 3, 4].map((e) => at(new Date(Date.UTC(2026, 10, 23 + e * 7)).toISOString(), 6, e)),
+      ...later.map(([s, e], n) => at(new Date(Date.UTC(2026, 11, 21, 0, 0, n + 1)).toISOString(), s, e)),
+    ];
+    const pairs = pairsOf(videos, cinemeta);
+    assert.deepEqual(pairs['6:4'], [6, 4], `${later.length} stand-ins, ${hour}:00`);
+    for (const [s, e] of later) assert.deepEqual(pairs[`${s}:${e}`], [s, e]);
+  }
+});
+
 test('a fallback id that lost its tmdb: prefix gets it back; another IMDb title stays', () => {
   const videos = [tmdb(11, 1, 900, '57041:11:1'), tmdb(2, 1, 800, 'tt9:1:1')];
   const out = pairVideos(videos, [], 'tt1', '99');
