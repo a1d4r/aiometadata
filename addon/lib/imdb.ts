@@ -2,6 +2,7 @@ const axios: any = require('axios');
 const cheerio: any = require('cheerio');
 const { httpGet, httpHead }: any = require('../utils/httpClient');
 const { cacheWrapGlobal }: any = require('./getCache');
+const { fetchCinemeta }: any = require('./cinemetaFetch');
 
 const imdbAxiosInstance = axios.create();
 
@@ -45,9 +46,8 @@ async function getMetaFromImdb(imdbId: string, type: string, stremioId?: string)
     const TTL_24H = 24 * 60 * 60;
 
     return await cacheWrapGlobal(cacheKey, async () => {
-        const url = `https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`;
         try {
-            const response = await httpGet(url);
+            const response = await fetchCinemeta(type, imdbId, httpGet);
             const meta = response.data?.meta;
             if (meta) {
                 if(stremioId) {
