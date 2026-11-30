@@ -17,6 +17,7 @@ import {
   mergeRow,
   projectView,
   sourceOf,
+  storedEpisodes,
   withKpData,
   yearOf,
   VIEW_VERSION,
@@ -97,6 +98,24 @@ describe('projectView', () => {
   });
 });
 
+describe('a series\' episodes out by Alloha', () => {
+  test('kept checked, seasons as pairs of positive integers, the date as ISO UTC', () => {
+    const episodes = { seasons: [[1, 4], [2, 4], [0, 3], [3, 1.5], ['4', 4], [5], null, [6, 4]], released: '2026-11-30T07:37:29Z' };
+    assert.deepEqual(projectView({ kpId: '1', episodes }).episodes, { seasons: [[1, 4], [2, 4], [6, 4]], released: '2026-11-30T07:37:29Z' });
+    for (const bad of [{ seasons: [[1, 4]], released: '2026-11-30' }, { seasons: [[1, 4]], released: '2026-02-30T07:37:29Z' },
+      { seasons: [], released: '2026-11-30T07:37:29Z' }, { seasons: 'x', released: '2026-11-30T07:37:29Z' }, null, 'x']) {
+      assert.equal(projectView({ kpId: '1', episodes: bad }).episodes, undefined, JSON.stringify(bad));
+    }
+  });
+
+  test('never on a tile or a meta', () => {
+    const episodes = { seasons: [[1, 4]] as [number, number][], released: '2026-11-30T07:37:29Z' };
+    const meta = { id: 'tmdb:1', type: 'series' };
+    assert.equal(applyView(meta, { episodes }), meta);
+    assert.deepEqual(applyView(meta, { kpId: '1', episodes }), { ...meta, kpId: '1' });
+  });
+});
+
 describe('the tile as the kp service gets it', () => {
   test('year from year, releaseInfo, or released as a Date, a string or a number', () => {
     assert.equal(yearOf({ year: '2008–2013' }), 2008);
@@ -120,7 +139,7 @@ describe('the tile as the kp service gets it', () => {
     assert.deepEqual(kpItemOf(meta, source, 'day'), {
       k: 'tmdb:movie:1368337', type: 'movie', tmdb: '1368337', tt: 'tt33764258', name: 'Одиссея',
       original: 'The Odyssey', english: 'The Odyssey', year: 2026,
-      countries: ['United Kingdom', 'United States of America'], tier: 'day',
+      countries: ['United Kingdom', 'United States of America'], tier: 'day', kp: null,
     });
     const series = { id: 'tmdb:1396', type: 'series', country: 'United States of America, Canada', releaseInfo: '2008-2013' };
     const item = kpItemOf(series, sourceOf(series)!, 'month');
@@ -356,7 +375,7 @@ describe('withKpData', () => {
     const first = calls.flatMap((call) => call.items).find((item) => item.k === 'tmdb:movie:1000');
     assert.deepEqual(first, {
       k: 'tmdb:movie:1000', type: 'movie', tmdb: '1000', tt: 'tt1000', name: '', original: '', english: '',
-      year: 2001, countries: [], tier: 'month',
+      year: 2001, countries: [], tier: 'month', kp: null,
     });
     assert.ok(tracked.length === 3 && tracked.every((name) => name === 'kp'));
     const starts = calls.map((call) => call.at).sort((a, b) => a - b);
@@ -441,12 +460,28 @@ describe('withKpData', () => {
     assert.equal(out[0].kpRating, '7.3');
     await pause(400);
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].items[0].kp, '1101', 'a row found before is asked for with its kp');
     const check = sql();
     const row = check.prepare(`SELECT * FROM kino_titles WHERE k = 'tmdb:movie:1001'`).get() as StoredRow;
     check.close();
     assert.equal(row.found, 1);
     assert.ok(row.raw && JSON.parse(row.view!).kpRating === '7.3');
     assert.ok(Math.abs(row.expires_at - (Date.now() + DAY)) < 5000);
+    answer = ok;
+  });
+
+  test('storedEpisodes: a series\' episodes as stored, for its meta only', async () => {
+    calls = [];
+    process.env.KP_CATALOG_WAIT_MS = '3000';
+    const episodes = { seasons: [[1, 4], [2, 4]], released: '2026-11-30T07:37:29Z' };
+    answer = (call) => Response.json({ data: call.items.map((item: any) => ({ ...titleFor(item), episodes })) });
+    const meta = { id: 'tt27301485', type: 'series', _tmdbId: '248189', releaseInfo: '2023-' };
+    const [out] = await withKpData([meta]);
+    assert.equal(out.kpId, String(100 + 248189));
+    assert.equal('episodes' in out, false, 'not a field of the meta');
+    assert.deepEqual(storedEpisodes(meta), episodes);
+    assert.equal(storedEpisodes({ ...meta, type: 'movie' }), null);
+    assert.equal(storedEpisodes({ id: 'tt1', type: 'series', _tmdbId: '999999' }), null, 'nothing stored');
     answer = ok;
   });
 

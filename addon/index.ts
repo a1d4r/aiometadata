@@ -5889,7 +5889,9 @@ const metaRoute = async function (req, res) {
         require('./lib/shikimori').lookUpShikimori([result.meta]),
         require('./lib/cinemetaPairs').lookUpCinemetaPairs([result.meta], (imdbId) => require('./lib/imdb').getMetaFromImdb(imdbId, 'series')),
       ]);
-      const [meta] = addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk)));
+      // Dates for episodes out that TMDB leaves undated, after the pairs: they match by TMDB's own dates.
+      const [paired] = addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk)));
+      const meta = require('./lib/releasedEpisodes').withReleasedEpisodes(paired, require('./lib/kpData').storedEpisodes(paired));
       if (meta !== result.meta) result = { ...result, meta };
     }
 

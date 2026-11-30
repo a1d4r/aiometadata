@@ -45,7 +45,7 @@ const MAX_VOICEOVERS = 30;
 const MAX_VOICEOVER = 60;
 
 /** Bump when the projection gains or changes a field: stored rows are re-projected from `raw`, without new requests. */
-export const VIEW_VERSION = 1;
+export const VIEW_VERSION = 2;
 
 export type Tier = 'day' | 'week' | 'month';
 
@@ -71,9 +71,19 @@ export interface KpItem {
   year: number | null;
   countries: string[];
   tier: Tier;
+  /** The kp of the stored row being refreshed: the service keeps it when its own lookup misses. */
+  kp: string | null;
+}
+
+/** A series' episodes out by Alloha: seasons as [season, episodes], out by `released` (ISO, UTC). */
+export interface KpEpisodes {
+  seasons: [number, number][];
+  released: string;
 }
 
 export interface KpView {
+  /** Not a tile field: only the meta route reads it (storedEpisodes, releasedEpisodes.ts). */
+  episodes?: KpEpisodes;
   kpRating?: string;
   kpVotes?: number;
   kpId?: string;
@@ -101,6 +111,8 @@ const NUMERIC_ID = /^\d+$/;
 const TMDB_STREMIO_ID = /^tmdb:(\d+)$/;
 const IMDB_ID = /^tt\d+$/;
 const AGE = /^[0-9]{1,2}\+$/;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const MAX_SEASONS = 1000;
 const ONGOING_STATUSES = new Set(['returning series', 'in production', 'planned', 'pilot', 'currently airing', 'not yet aired']);
 
 /** The TMDB and IMDb ids a tile carries. */
@@ -199,7 +211,22 @@ export function projectView(raw: any): KpView {
 
   const age = text(raw.age);
   if (AGE.test(age)) view.age = age;
+
+  const episodes = episodesOf(raw.episodes);
+  if (episodes) view.episodes = episodes;
   return view;
+}
+
+function episodesOf(value: any): KpEpisodes | null {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.seasons)) return null;
+  const released = typeof value.released === 'string' && ISO_UTC.test(value.released)
+    && new Date(Date.parse(value.released)).toISOString() === value.released.replace('Z', '.000Z') ? value.released : null;
+  const seasons = value.seasons
+    .filter((x: unknown): x is [number, number] => Array.isArray(x) && x.length === 2
+      && x.every((n) => Number.isInteger(n) && n > 0 && n < 100_000))
+    .slice(0, MAX_SEASONS)
+    .map(([s, e]: [number, number]) => [s, e] as [number, number]);
+  return released && seasons.length > 0 ? { seasons, released } : null;
 }
 
 const YEAR = /^(\d{4})/;
@@ -223,7 +250,7 @@ export function kpItemOf(meta: any, source: KpSource, tier: Tier): KpItem {
   return {
     k: source.k, type: source.type, tmdb, tt,
     name: text(meta?.name), original: text(meta?.originalTitle), english: text(meta?.englishTitle),
-    year: yearOf(meta), countries, tier,
+    year: yearOf(meta), countries, tier, kp: null,
   };
 }
 
@@ -264,7 +291,7 @@ export function mergeRow(k: string, prev: StoredRow | undefined, item: unknown, 
 /** A copy of the tile with the Kinopoisk fields; the tile itself is never changed, since cached tiles may be shared. */
 export function applyView(meta: any, view: KpView | null | undefined): any {
   if (!view || !meta || typeof meta !== 'object') return meta;
-  const { age, ...fields } = view;
+  const { age, episodes, ...fields } = view;
   let next = Object.keys(fields).length > 0 ? { ...meta, ...fields } : meta;
   if (age) {
     const extras = meta.app_extras && typeof meta.app_extras === 'object' ? meta.app_extras : {};
@@ -636,7 +663,9 @@ async function enrich(metas: any[]): Promise<any[]> {
   for (const ref of refs.values()) {
     const row = views.get(ref.k);
     if (row) {
-      if (row.expiresAt <= now) queue(ref);
+      // A row found before is asked for with its kp: the service keeps it when its own lookup misses
+      // («Изгой»: kpu's only candidate passes on a common country, and series carry none).
+      if (row.expiresAt <= now) queue(row.view?.kpId ? { ...ref, kpItem: { ...ref.kpItem, kp: row.view.kpId } } : ref);
       continue;
     }
     const done = queue(ref);
@@ -670,5 +699,18 @@ export async function withKpData(metas: any[]): Promise<any[]> {
   } catch (error) {
     storeError(`Titles left without Kinopoisk data: ${(error as Error).message}`);
     return metas;
+  }
+}
+
+/** A series' episodes out by Alloha as stored for its meta (releasedEpisodes.ts), or null; read after withKpData. */
+export function storedEpisodes(meta: any): KpEpisodes | null {
+  const source = sourceOf(meta);
+  if (!source || source.type !== 'tv' || !kpUrl()) return null;
+  try {
+    const s = openStore();
+    return (s && readViews(s, [source.k], Date.now()).get(source.k)?.view?.episodes) || null;
+  } catch (error) {
+    storeError(`Episodes left without Kinopoisk data: ${(error as Error).message}`);
+    return null;
   }
 }

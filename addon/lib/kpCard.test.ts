@@ -122,7 +122,7 @@ describe("kp's answer", () => {
     const got = await askKpCard('tt1166122', 'series', { meta: standIn() }, fake);
     assert.deepEqual(sent, { url: 'http://kp:8080/card', body: { tt: 'tt1166122', type: 'tv', item: {
       k: 'imdb:tt1166122', type: 'tv', tmdb: null, tt: 'tt1166122', name: 'Pyatyy ugol', original: '', english: '', year: 2001,
-      countries: [], tier: 'day' } } }, "the meta's names and year, as a tile's: kp finds the kp as for /titles");
+      countries: [], tier: 'day', kp: null } } }, "the meta's names and year, as a tile's: kp finds the kp as for /titles");
     await askKpCard('tt33368267', 'series', {}, fake);
     assert.deepEqual(sent.body, { tt: 'tt33368267', type: 'tv' }, 'no meta: the tt alone');
     assert.deepEqual(got, card({ seasons: [[1, 10], [2, 5]] }), 'season 0 and a bad one left out');
