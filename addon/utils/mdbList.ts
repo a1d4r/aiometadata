@@ -9,6 +9,7 @@ import { UserConfig } from "../types/index.js";
 import { getSetting } from "../lib/settingsService.js";
 import { envInt } from "./envNumber.js";
 import { noteTrackerCall } from "./trackerCalls";
+import { resolveMdblistKey } from "./mdblistUtils";
 const consola = require('consola');
 const crypto = require('crypto');
 const { socksDispatcher } = require('fetch-socks');
@@ -884,6 +885,8 @@ let genreTitleToSlugMap: Map<string, string> | null = null;
 
 async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Promise<string[]> {
   try {
+    // The manifest passes the user's key as is: with only a built-in key it was empty, 401 on every manifest.
+    apiKey = resolveMdblistKey(apiKey);
     const cacheKey = `genres-raw-${isAnime ? 'anime' : 'standard'}`;
 
     const genresData: Array<{title: string, slug: string}> = await cacheWrapMDBListGenres(cacheKey, async () => {
