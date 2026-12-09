@@ -915,7 +915,8 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
 
         logger.info(`Successfully fetched ${data.length} ${isAnime ? 'anime' : 'standard'} genres from MDBList API`);
         return data.filter((g: any) => g.title && g.slug);
-      }, apiKey, `MDBList Genres API (anime=${animeParam})`);
+      // One attempt: the static genres stand in, and four retries (1+2+4+8 s) held every manifest ~15 s.
+      }, apiKey, `MDBList Genres API (anime=${animeParam})`, 1);
     });
 
     if (!genreTitleToSlugMap) {
