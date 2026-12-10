@@ -57,6 +57,8 @@ interface HttpRequestOptions {
   validateStatus?: (status: number) => boolean;
   /** undici closes the socket after every HEAD unless this is false. */
   reset?: boolean;
+  /** 0 hands a redirect back as an error carrying its status and Location. */
+  maxRedirects?: number;
 }
 
 interface HttpResponse {
@@ -181,7 +183,7 @@ async function requestFollowingRedirects(
   // Only override options.data when a body was actually supplied.
   const overrides = data === undefined ? { method } : { method, data };
 
-  for (let i = 0; i < MAX_REDIRECTS; i++) {
+  for (let i = 0; i < (options.maxRedirects ?? MAX_REDIRECTS); i++) {
     try {
       return await httpRequest(currentUrl, { ...options, ...overrides });
     } catch (error: any) {
