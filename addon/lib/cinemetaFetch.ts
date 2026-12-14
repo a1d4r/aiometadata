@@ -17,7 +17,8 @@
  *
  * The same cinemeta-live key is also asked for on its own (fetchCinemetaLive): when v3's TVDB layout
  * leaves many of TMDB's episodes without a pair, the episode pairs take cinemeta-live's (TMDB's)
- * layout if it pairs more (cinemetaPairs.ts, lookUpCinemetaPairs).
+ * layout if it leaves fewer of TMDB's episodes within v3's dates without a pair (cinemetaPairs.ts,
+ * preferLive).
  */
 
 type Get = (url: string, options?: { maxRedirects?: number }) => Promise<any>;

@@ -462,6 +462,22 @@ test('the tail is paired before cinemeta-live is weighed: live pairing it with i
   assert.deepEqual(out.videos.filter((v: any) => v.season === 1).map((v: any) => v.id), [1, 2, 3, 4].map((e) => `tt13:1:${e}`));
 });
 
+test('cinemeta-live winning drops a late tail\'s mark: no tail is looked for in its layout', async () => {
+  // As above, but the tail's title answers past the wait, so v3 alone weighs against cinemeta-live.
+  const videos = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(e <= 4 ? 1 : 2, e <= 4 ? e : e - 4, e * 7, `tt17:${e <= 4 ? 1 : 2}:${e <= 4 ? e : e - 4}`));
+  const v3 = { videos: [...[1, 2, 3, 4].map((e) => cin(1, e, e * 7)), cin(2, 1, 140)].map((v) => ({ ...v, id: v.id.replace('tt1', 'tt17') })) };
+  const live = { videos: [1, 2, 3, 4, 5, 6, 7, 8].map((e) => ({ ...cin(e <= 4 ? 1 : 2, e <= 4 ? e : e - 4, e * 7), id: videos[e - 1].id })) };
+  const sequel = { videos: [1, 2, 3, 4].map((e) => ({ ...cin(1, e, (e + 4) * 7), id: `tt18:1:${e}` })) };
+  const fetch = (id: string, isLive?: boolean): Promise<any> =>
+    isLive ? Promise.resolve(live) : id === 'tt18' ? new Promise((r) => setTimeout(r, 60, sequel)) : Promise.resolve(v3);
+  const meta = seriesMeta('tt17', '17', videos);
+  const [out] = (await lookUp([meta], fetch, 20, titlesBySeason({ 2: 'tt18' }).titlesOf))([meta]);
+  assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.tailImdbId]),
+    [1, 2, 3, 4].map((e) => [`tt17:2:${e}`, undefined]));
+  assert.equal('imdbTail' in out, false);
+  await new Promise((r) => setTimeout(r, 80));
+});
+
 test('a tail pairs in a title only when one of its dates matches: as many episodes years later are no pairs', async () => {
   // fillGaps alone would pair the four by position: the lists are as long.
   const videos = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(e <= 4 ? 1 : 2, e <= 4 ? e : e - 4, e * 7, `tt15:${e <= 4 ? 1 : 2}:${e <= 4 ? e : e - 4}`));

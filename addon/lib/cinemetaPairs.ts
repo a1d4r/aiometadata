@@ -418,6 +418,7 @@ export async function lookUpCinemetaPairs(
           console.log(`[cinemeta] pairs from cinemeta-live for ${imdbId}: ${cinemetaPairs(videos, answer.videos).size} over ${all!.size}`);
           cinemeta = answer;
           tail = undefined;
+          tailLate = false;
         }
       }
       found.set(imdbId, cinemeta === LATE ? { cinemeta: null } : { cinemeta, tail, tailLate });
@@ -437,7 +438,9 @@ export async function lookUpCinemetaPairs(
     // without one: with no pair at all it would show no episodes, so that counts as no answer.
     // A tail is only looked up next to pairs of the series' own, so it never makes this true.
     const imdbPairs = videos.some((v) => v?.imdbSeason !== undefined);
-    // The tail may pair on the next request: a client holds this meta briefly rather than an hour.
+    // 'late' means the tail was not checked in time, not that there is one: an anime whose
+    // unpaired episodes sit in its own title (a fresh episode Cinemeta has not reached yet) gets it
+    // too. A client only re-reads such a meta sooner (a minute rather than an hour).
     return tailLate && imdbPairs ? { ...meta, imdbPairs, imdbTail: 'late', videos } : { ...meta, imdbPairs, videos };
   });
 }
