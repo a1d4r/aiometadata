@@ -6,6 +6,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { cinemetaPairs, pairVideos, lookUpCinemetaPairs } from './cinemetaPairs';
 
 const day = (n: number) => new Date(Date.UTC(2020, 0, 1) + n * 86400000).toISOString();
@@ -182,4 +184,36 @@ test('lookUpCinemetaPairs: only TMDB-built series with an IMDb id, on a copy', a
     assert.equal((await lookUpCinemetaPairs([other], ask))([other])[0], other);
   }
   assert.equal(asked, 0);
+});
+
+const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, 'fixtures', name), 'utf8'));
+const seriesMeta = (imdbId: string, tmdbId: string, videos: any[]) =>
+  ({ id: imdbId, imdb_id: imdbId, _tmdbId: tmdbId, type: 'series', _metaProvider: 'tmdb', videos });
+
+test('two-part episodes TVDB joins into one take their pairs from cinemeta-live (The Crimson Rivers)', async () => {
+  // v3 has TVDB's 4 episodes a season, TMDB and the streams 8: one part of two pairs, Melange
+  // shows 4 episodes (2 in S1) and asks for the wrong ones. cinemeta-live has TMDB's 8.
+  const { tmdb: videos, v3, live } = fixture('cinemeta-crimson-rivers.json');
+  const asked: string[] = [];
+  const fetch = async (_id: string, isLive?: boolean) => { asked.push(isLive ? 'live' : 'v3'); return isLive ? live : v3; };
+  const meta = seriesMeta('tt7349016', '82149', videos);
+  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
+  assert.deepEqual(asked, ['v3', 'live']);
+  assert.equal(out.imdbPairs, true);
+  assert.equal(out.videos.length, 32);
+  assert.deepEqual(out.videos.filter((v: any) => v.id !== `tt7349016:${v.season}:${v.episode}` || v.imdbSeason !== v.season || v.imdbEpisode !== v.episode), []);
+});
+
+test('anime v3 pairs in full is not asked of cinemeta-live (The Apothecary Diaries)', async () => {
+  // cinemeta-live has TMDB's one season of 60 here: S1E57 would pair with itself, not 3:9.
+  const { tmdb: videos, v3 } = fixture('cinemeta-apothecary-diaries.json');
+  const asked: string[] = [];
+  const fetch = async (_id: string, isLive?: boolean) => { asked.push(isLive ? 'live' : 'v3'); return v3; };
+  const meta = seriesMeta('tt26743760', '220542', videos);
+  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
+  assert.deepEqual(asked, ['v3']);
+  const byNumber = (s: number, e: number) => out.videos.find((v: any) => v.season === s && v.episode === e);
+  assert.equal(byNumber(1, 57).id, 'tt26743760:3:9');
+  assert.equal(byNumber(1, 58).id, 'tt26743760:3:10');
+  assert.equal(out.videos.filter((v: any) => v.season > 0 && v.imdbSeason === undefined).length, 0);
 });
