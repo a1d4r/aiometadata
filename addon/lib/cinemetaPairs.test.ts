@@ -273,3 +273,26 @@ test('lookUpCinemetaPairs: cinemeta-live only for many holes, taken only with mo
   assert.deepEqual(full.asked, [false]);
   assert.equal(full.paired, 8);
 });
+
+test('anime v3 splits into more seasons than TMDB keeps v3\'s pairs, holes or not', async () => {
+  // TMDB one season of 26 with 3 recaps as regular episodes (E7, E16, E22); TVDB puts the recaps
+  // in season 0 and splits the rest into two cours, 13 and 10. 3 of 26 without a pair is above
+  // HOLES_SHARE, and cinemeta-live (TMDB's copy) pairs all 26 with themselves: the wrong layout.
+  const recaps = [7, 16, 22];
+  const videos = Array.from({ length: 26 }, (_, i) => tmdb(1, i + 1, (i + 1) * 7, `tt3:1:${i + 1}`));
+  const regular = videos.filter((v) => !recaps.includes(v.episode));
+  const v3 = { videos: [
+    ...regular.map((v, i) => cin(i < 13 ? 1 : 2, i < 13 ? i + 1 : i - 12, v.episode * 7)),
+    ...recaps.map((e, i) => cin(0, i + 1, e * 7)),
+  ] };
+  const live = { videos: videos.map((v) => cin(1, v.episode, v.episode * 7)) };
+  assert.equal(manyHoles(videos, v3.videos, cinemetaPairs(videos, v3.videos)), true);
+  const asked: boolean[] = [];
+  const meta = seriesMeta('tt3', '3', videos);
+  const [out] = (await lookUpCinemetaPairs([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return isLive ? live : v3; }, 1000))([meta]);
+  assert.deepEqual(asked, [false]);
+  const byNumber = (e: number) => out.videos.find((v: any) => v.season === 1 && v.episode === e);
+  assert.equal(byNumber(14).id, 'tt3:1:13');
+  assert.equal(byNumber(15).id, 'tt3:2:1');
+  assert.equal(byNumber(26).id, 'tt3:2:10');
+});

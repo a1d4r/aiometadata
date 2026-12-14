@@ -22,6 +22,9 @@
  * joins some two-part episodes into one (The Crimson Rivers: 4 a season, TMDB and the streams 8),
  * and then one part of two pairs. So when v3 leaves many of TMDB's episodes within its dates
  * without a pair (manyHoles), cinemeta-live is asked too, and the answer with more pairs is taken.
+ * Not when v3 has more regular seasons than TMDB: that is TVDB splitting anime into cours, and
+ * cinemeta-live would pair every episode with itself however many holes v3 leaves (recaps TMDB
+ * counts as episodes and TVDB moves to season 0).
  */
 
 import { LRUCache } from 'lru-cache';
@@ -213,6 +216,11 @@ export function manyHoles(videos: any[], cinemetaVideos: any[], pairs: Map<strin
   return holes > within.length * HOLES_SHARE;
 }
 
+/** How many regular seasons (not 0) the videos have. */
+function regularSeasons(videos: any[]): number {
+  return new Set(episodesOf(videos, false).map((e) => e.season)).size;
+}
+
 /**
  * The videos of a series with its Cinemeta pairs and TMDB order; `imdbId` is the series' own.
  * Without a match an episode keeps the builder's id, unless that id names the Cinemeta episode
@@ -266,9 +274,10 @@ const hasVideos = (cinemeta: any) => Boolean(cinemeta) && Array.isArray(cinemeta
  * Looks up Cinemeta for the metas that take pairs (series built from TMDB, with an IMDb id) and
  * returns what puts the pairs on: imdbPairs, and the videos renumbered when Cinemeta answered.
  * Cinemeta comes through the addon's global cache (a day), as the series builder asks for it;
- * `fetchCinemeta(imdbId, true)` asks cinemeta-live, for a show v3 leaves with many holes. Both
- * answers count only within the one wait; cinemeta-live late is no answer (imdbPairs: false, as
- * v3 late): v3's pairs are the ones in doubt, and the late answer fills the cache for the next.
+ * `fetchCinemeta(imdbId, true)` asks cinemeta-live, for a show v3 leaves with many holes and no
+ * more regular seasons than TMDB has. Both answers count only within the one wait; cinemeta-live
+ * late is no answer (imdbPairs: false, as v3 late): v3's pairs are the ones in doubt, and the late
+ * answer fills the cache for the next.
  */
 export async function lookUpCinemetaPairs(
   metas: any[],
@@ -292,7 +301,7 @@ export async function lookUpCinemetaPairs(
       let cinemeta = await Promise.race([asked, late]);
       const videos = metas.find((meta) => imdbIdOf(meta) === imdbId).videos;
       const pairs = cinemeta !== LATE && hasVideos(cinemeta) ? cinemetaPairs(videos, cinemeta.videos) : null;
-      if (pairs && manyHoles(videos, cinemeta.videos, pairs)) {
+      if (pairs && regularSeasons(cinemeta.videos) <= regularSeasons(videos) && manyHoles(videos, cinemeta.videos, pairs)) {
         // A failure here leaves v3's pairs; nothing is remembered, v3 knows the title.
         const live = await Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late]);
         if (live === LATE) cinemeta = LATE;
