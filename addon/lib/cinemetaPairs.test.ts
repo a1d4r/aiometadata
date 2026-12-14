@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cinemetaPairs, pairVideos, lookUpCinemetaPairs, manyHoles, preferLive, HOLES_SHARE } from './cinemetaPairs';
+import { cinemetaPairs, pairVideos, lookUpCinemetaPairs, manyHoles, preferLive, HOLES_SHARE, type TitlesOf } from './cinemetaPairs';
 
 const day = (n: number) => new Date(Date.UTC(2020, 0, 1) + n * 86400000).toISOString();
 const tmdb = (season: number, episode: number, d: number | null, id = `tt1:${season}:${episode}`) =>
@@ -16,6 +16,9 @@ const tmdb = (season: number, episode: number, d: number | null, id = `tt1:${sea
 const cin = (season: number, episode: number, d: number | null) =>
   ({ id: `tt1:${season}:${episode}`, season, episode, released: d === null ? undefined : day(d) });
 const pairsOf = (videos: any[], cinemeta: any[]) => Object.fromEntries(cinemetaPairs(videos, cinemeta));
+// One fetch for both hosts, `isLive` telling them apart, as most tests here script the answers.
+const lookUp = (metas: any[], fetch: (imdbId: string, isLive?: boolean) => Promise<any>, waitMs?: number, titlesOf?: TitlesOf) =>
+  lookUpCinemetaPairs(metas, { v3: (id) => fetch(id), live: (id) => fetch(id, true), titlesOf }, waitMs);
 
 test('the same numbering on both sides pairs every episode with itself', () => {
   const videos = [tmdb(1, 1, 0), tmdb(1, 2, 7), tmdb(2, 1, 100), tmdb(2, 2, 107)];
@@ -151,7 +154,7 @@ test('thousands of episodes on one date skip the date match rather than make mil
 
 test('lookUpCinemetaPairs: only TMDB-built series with an IMDb id, on a copy', async () => {
   const metaOf = (imdbId: string) => ({ id: imdbId, imdb_id: imdbId, _tmdbId: '99', type: 'series', _metaProvider: 'tmdb', videos: [tmdb(1, 1, 7, `${imdbId}:1:1`)] });
-  const pairs = async (meta: any, fetch: (id: string) => Promise<any>, waitMs = 1000) => (await lookUpCinemetaPairs([meta], fetch, waitMs))([meta])[0];
+  const pairs = async (meta: any, fetch: (id: string) => Promise<any>, waitMs = 1000) => (await lookUp([meta], fetch, waitMs))([meta])[0];
   const meta = metaOf('tt101');
   const out = await pairs(meta, async () => ({ videos: [cin(1, 1, 7)] }));
   assert.equal(out.imdbPairs, true);
@@ -181,7 +184,7 @@ test('lookUpCinemetaPairs: only TMDB-built series with an IMDb id, on a copy', a
   let asked = 0;
   const ask = async () => { asked++; return { videos: [] }; };
   for (const other of [{ ...meta, _metaProvider: 'tvdb' }, { ...meta, type: 'movie' }, { ...meta, imdb_id: undefined }, { ...meta, videos: [] }, null]) {
-    assert.equal((await lookUpCinemetaPairs([other], ask))([other])[0], other);
+    assert.equal((await lookUp([other], ask))([other])[0], other);
   }
   assert.equal(asked, 0);
 });
@@ -197,7 +200,7 @@ test('two-part episodes TVDB joins into one take their pairs from cinemeta-live 
   const asked: string[] = [];
   const fetch = async (_id: string, isLive?: boolean) => { asked.push(isLive ? 'live' : 'v3'); return isLive ? live : v3; };
   const meta = seriesMeta('tt7349016', '82149', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000))([meta]);
   assert.deepEqual(asked, ['v3', 'live']);
   assert.equal(out.imdbPairs, true);
   assert.equal(out.videos.length, 32);
@@ -210,7 +213,7 @@ test('anime v3 pairs in full is not asked of cinemeta-live (The Apothecary Diari
   const asked: string[] = [];
   const fetch = async (_id: string, isLive?: boolean) => { asked.push(isLive ? 'live' : 'v3'); return v3; };
   const meta = seriesMeta('tt26743760', '220542', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000))([meta]);
   assert.deepEqual(asked, ['v3']);
   const byNumber = (s: number, e: number) => out.videos.find((v: any) => v.season === s && v.episode === e);
   assert.equal(byNumber(1, 57).id, 'tt26743760:3:9');
@@ -248,7 +251,7 @@ test('lookUpCinemetaPairs: cinemeta-live only for many holes, taken only with mo
   const run = async (imdbId: string, answer: (isLive: boolean) => Promise<any>, waitMs = 1000) => {
     const asked: boolean[] = [];
     const meta = seriesMeta(imdbId, '99', videos.map((v) => ({ ...v, id: v.id.replace('tt2', imdbId) })));
-    const [out] = (await lookUpCinemetaPairs([meta], (_id, isLive) => { asked.push(Boolean(isLive)); return answer(Boolean(isLive)); }, waitMs))([meta]);
+    const [out] = (await lookUp([meta], (_id, isLive) => { asked.push(Boolean(isLive)); return answer(Boolean(isLive)); }, waitMs))([meta]);
     return { asked, out, paired: out.videos.filter((v: any) => v.imdbSeason !== undefined).length };
   };
   const taken = await run('tt201', async (isLive) => (isLive ? live : v3));
@@ -294,7 +297,7 @@ test('preferLive: one rule to ask cinemeta-live and to take it, holes within v3\
   assert.equal(preferLive(videos, v3, pairs, later), false);
   const asked: boolean[] = [];
   const meta = seriesMeta('tt17', '17', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return { videos: isLive ? later : v3 }; }, 1000))([meta]);
+  const [out] = (await lookUp([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return { videos: isLive ? later : v3 }; }, 1000))([meta]);
   assert.deepEqual(asked, [false, true]);
   assert.equal(out.videos.filter((v: any) => v.imdbSeason !== undefined).length, 4);
   // v3 with more regular seasons than TMDB (anime cours): neither asked nor taken.
@@ -318,7 +321,7 @@ test('anime v3 splits into more seasons than TMDB keeps v3\'s pairs, holes or no
   assert.equal(manyHoles(videos, v3.videos, cinemetaPairs(videos, v3.videos)), true);
   const asked: boolean[] = [];
   const meta = seriesMeta('tt3', '3', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return isLive ? live : v3; }, 1000))([meta]);
+  const [out] = (await lookUp([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return isLive ? live : v3; }, 1000))([meta]);
   assert.deepEqual(asked, [false]);
   const byNumber = (e: number) => out.videos.find((v: any) => v.season === 1 && v.episode === e);
   assert.equal(byNumber(14).id, 'tt3:1:13');
@@ -348,7 +351,7 @@ test('an anime tail IMDb keeps as another title pairs in that title (Bleach: Tho
   const { titlesOf } = titlesBySeason({ 1: 'tt0434665', 2: 'tt14986406' });
   const { fetch, asked } = cinemetaOf({ tt0434665: v3, tt14986406: tybw });
   const meta = seriesMeta('tt0434665', '30984', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesOf))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000, titlesOf))([meta]);
   assert.deepEqual(asked, ['tt0434665', 'tt14986406']);
   assert.equal(out.imdbPairs, true);
   assert.equal('imdbTail' in out, false);
@@ -375,8 +378,8 @@ test('Cardcaptor Sakura: Clear Card (TMDB S4) pairs in tt6279576 S1', async () =
   const { titlesOf } = titlesBySeason({ 1: 'tt0221735', 2: 'tt0221735', 3: 'tt0221735', 4: 'tt6279576' });
   const { fetch } = cinemetaOf({ tt0221735: v3, tt6279576: clearCard });
   const meta = seriesMeta('tt0221735', '35790', videos);
-  const [before] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesOf))([meta]);
+  const [before] = (await lookUp([meta], fetch, 1000))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000, titlesOf))([meta]);
   const s4 = out.videos.filter((v: any) => v.season === 4);
   assert.equal(s4.length, 22);
   assert.deepEqual(s4.map((v: any) => v.id), s4.map((v: any) => `tt6279576:1:${v.episode}`));
@@ -391,17 +394,17 @@ test('a tail kitsu-imdb leads to the same title (Lupin III), or to a title Cinem
   const videos = [1, 2, 3, 4, 5, 6].map((e) => tmdb(e <= 3 ? 1 : 2, e <= 3 ? e : e - 3, e * 7, `tt7:${e <= 3 ? 1 : 2}:${e <= 3 ? e : e - 3}`));
   // Cinemeta of the series has season 1 only: season 2 without a pair.
   const v3 = { videos: [cin(1, 1, 7), cin(1, 2, 14), cin(1, 3, 21)].map((v) => ({ ...v, id: v.id.replace('tt1', 'tt7') })) };
-  const plain = async () => { const meta = seriesMeta('tt7', '7', videos); return (await lookUpCinemetaPairs([meta], async () => v3, 1000))([meta])[0]; };
+  const plain = async () => { const meta = seriesMeta('tt7', '7', videos); return (await lookUp([meta], async () => v3, 1000))([meta])[0]; };
   const before = await plain();
   // Lupin III: kitsu-imdb names the series' own title for the episodes without a pair.
   const same = cinemetaOf({ tt7: v3 });
   const meta = seriesMeta('tt7', '7', videos);
-  const [lupin] = (await lookUpCinemetaPairs([meta], same.fetch, 1000, titlesBySeason({ 2: 'tt7' }).titlesOf))([meta]);
+  const [lupin] = (await lookUp([meta], same.fetch, 1000, titlesBySeason({ 2: 'tt7' }).titlesOf))([meta]);
   assert.deepEqual(same.asked, ['tt7']);
   assert.deepEqual(lupin, before);
   // A title Cinemeta does not know (no answer): not asked again within the hour.
   const empty = cinemetaOf({ tt7: v3, tt8: undefined });
-  const twice = async () => (await lookUpCinemetaPairs([meta], empty.fetch, 1000, titlesBySeason({ 2: 'tt8' }).titlesOf))([meta])[0];
+  const twice = async () => (await lookUp([meta], empty.fetch, 1000, titlesBySeason({ 2: 'tt8' }).titlesOf))([meta])[0];
   assert.deepEqual(await twice(), before);
   assert.deepEqual(await twice(), before);
   assert.deepEqual(empty.asked, ['tt7', 'tt8', 'tt7']);
@@ -412,14 +415,14 @@ test('a show without a tail is not looked up; a tail past the wait stays unpaire
   const v3 = { videos: [1, 2, 3, 4].map((e) => ({ ...cin(1, e, e * 7), id: `tt9:1:${e}` })) };
   const { titlesOf, calls } = titlesBySeason({ 1: 'tt10' });
   const meta = seriesMeta('tt9', '9', videos);
-  const [full] = (await lookUpCinemetaPairs([meta], async () => v3, 1000, titlesOf))([meta]);
+  const [full] = (await lookUp([meta], async () => v3, 1000, titlesOf))([meta]);
   assert.deepEqual(calls, []);
   assert.equal(full.videos.filter((v: any) => v.imdbSeason !== undefined && !('tailImdbId' in v)).length, 4);
   assert.equal('imdbTail' in full, false);
   // Episodes not out yet are no tail either.
   const later = [...videos, tmdb(2, 1, 100000, 'tt9:2:1')];
   const metaLater = seriesMeta('tt9', '9', later);
-  await lookUpCinemetaPairs([metaLater], async () => v3, 1000, titlesOf);
+  await lookUp([metaLater], async () => v3, 1000, titlesOf);
   assert.deepEqual(calls, []);
   // The other title's Cinemeta later than the one wait: the tail without pairs, as before.
   const tailed = [...videos, ...[1, 2].map((e) => tmdb(2, e, 100 + e * 7, `tt11:2:${e}`))];
@@ -427,7 +430,7 @@ test('a show without a tail is not looked up; a tail past the wait stays unpaire
   const other = { videos: [cin(1, 1, 107), cin(1, 2, 114)] };
   const slow = (id: string) => (id === 'tt11' ? Promise.resolve(own) : new Promise((r) => setTimeout(r, 60, other)));
   const metaTail = seriesMeta('tt11', '11', tailed);
-  const [late] = (await lookUpCinemetaPairs([metaTail], slow, 20, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
+  const [late] = (await lookUp([metaTail], slow, 20, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
   assert.equal(late.imdbPairs, true);
   assert.equal(late.videos.filter((v: any) => v.season === 1 && v.imdbSeason !== undefined).length, 4);
   assert.equal(late.videos.filter((v: any) => v.season === 2 && (v.imdbSeason !== undefined || 'tailImdbId' in v)).length, 0);
@@ -435,7 +438,7 @@ test('a show without a tail is not looked up; a tail past the wait stays unpaire
   assert.equal(late.imdbTail, 'late');
   await new Promise((r) => setTimeout(r, 80));
   // The late answer is no failure: the next request pairs the tail.
-  const [next] = (await lookUpCinemetaPairs([metaTail], slow, 200, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
+  const [next] = (await lookUp([metaTail], slow, 200, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
   assert.deepEqual(next.videos.filter((v: any) => v.season === 2).map((v: any) => v.id), ['tt12:1:1', 'tt12:1:2']);
   assert.equal('imdbTail' in next, false);
 });
@@ -451,9 +454,9 @@ test('the tail is paired before cinemeta-live is weighed: live pairing it with i
   assert.equal(manyHoles(videos, v3.videos, cinemetaPairs(videos, v3.videos)), true);
   const { fetch } = cinemetaOf({ tt13: v3, 'live:tt13': live, tt14: sequel });
   const meta = seriesMeta('tt13', '13', videos);
-  const [withoutTail] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
+  const [withoutTail] = (await lookUp([meta], fetch, 1000))([meta]);
   assert.equal(withoutTail.videos.find((v: any) => v.season === 2 && v.episode === 1).id, 'tt13:2:1');
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesBySeason({ 2: 'tt14' }).titlesOf))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000, titlesBySeason({ 2: 'tt14' }).titlesOf))([meta]);
   assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.tailImdbId]),
     [1, 2, 3, 4].map((e) => [`tt14:1:${e}`, 'tt14']));
   assert.deepEqual(out.videos.filter((v: any) => v.season === 1).map((v: any) => v.id), [1, 2, 3, 4].map((e) => `tt13:1:${e}`));
@@ -466,7 +469,7 @@ test('a tail pairs in a title only when one of its dates matches: as many episod
   const other = { videos: [1, 2, 3, 4].map((e) => ({ ...cin(1, e, 3 * 365 + (e + 4) * 7), id: `tt16:1:${e}` })) };
   const { fetch, asked } = cinemetaOf({ tt15: v3, tt16: other });
   const meta = seriesMeta('tt15', '15', videos);
-  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesBySeason({ 2: 'tt16' }).titlesOf))([meta]);
+  const [out] = (await lookUp([meta], fetch, 1000, titlesBySeason({ 2: 'tt16' }).titlesOf))([meta]);
   assert.deepEqual(asked, ['tt15', 'tt16']);
   assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.tailImdbId]),
     [1, 2, 3, 4].map((e) => [`tt15:2:${e}`, undefined]));

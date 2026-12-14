@@ -320,6 +320,17 @@ const hasVideos = (cinemeta: any) => Boolean(cinemeta) && Array.isArray(cinemeta
 export type TitlesOf = (meta: any, episodes: { season: number; episode: number }[]) => Promise<Map<string, string>>;
 
 /**
+ * Where Cinemeta and the tail's titles come from: `v3` for a title's Cinemeta (the series' own and
+ * the tail's), `live` for cinemeta-live (without it, never asked), `titlesOf` for the tail (without
+ * it, no tail).
+ */
+export interface CinemetaSources {
+  v3: (imdbId: string) => Promise<any>;
+  live?: (imdbId: string) => Promise<any>;
+  titlesOf?: TitlesOf;
+}
+
+/**
  * Pairs in other IMDb titles for the episodes out (dated, not after `now`, not specials) the
  * series' own pairs left out: each title's Cinemeta pairs by date the episodes titlesOf puts in it,
  * when at least one date matches (a title as long, aired years apart, would pair by position).
@@ -351,19 +362,19 @@ async function tailPairs(
  * Looks up Cinemeta for the metas that take pairs (series built from TMDB, with an IMDb id) and
  * returns what puts the pairs on: imdbPairs, and the videos renumbered when Cinemeta answered.
  * Cinemeta comes through the addon's global cache (a day), as the series builder asks for it;
- * `fetchCinemeta(imdbId, true)` asks cinemeta-live, for a show v3 leaves with many holes and no
- * more regular seasons than TMDB has. Both answers count only within the one wait; cinemeta-live
+ * `live` asks cinemeta-live, for a show v3 leaves with many holes and no more regular seasons
+ * than TMDB has. Both answers count only within the one wait; cinemeta-live
  * late is no answer (imdbPairs: false, as v3 late): v3's pairs are the ones in doubt, and the late
  * answer fills the cache for the next. With `titlesOf`, the tail in other titles (tailPairs) is
- * looked up within the same wait, once v3 has paired something; late, the tail stays unpaired.
+ * looked up within the same wait, once v3 has paired something; late, the tail stays unpaired
+ * and the meta gets imdbTail: "late".
  * cinemeta-live is then weighed against v3's pairs and the tail's together (preferLive), and taken
  * whole.
  */
 export async function lookUpCinemetaPairs(
   metas: any[],
-  fetchCinemeta: (imdbId: string, live?: boolean) => Promise<any>,
+  { v3, live: fetchLive, titlesOf }: CinemetaSources,
   waitMs = envWait(),
-  titlesOf?: TitlesOf,
 ): Promise<(metas: any[]) => any[]> {
   const found = new Map<string, { cinemeta: any; tail?: Map<string, TailPair>; tailLate?: boolean }>();
   await Promise.all([...new Set(metas.map(imdbIdOf).filter((id): id is string => id !== null))].map(async (imdbId) => {
@@ -372,7 +383,7 @@ export async function lookUpCinemetaPairs(
       return;
     }
     // A late answer still counts for the next request: a failure is remembered when it comes.
-    const asked = Promise.resolve().then(() => fetchCinemeta(imdbId)).then(
+    const asked = Promise.resolve().then(() => v3(imdbId)).then(
       (cinemeta) => { if (!hasVideos(cinemeta)) unknown.set(imdbId, true); return cinemeta; },
       () => { unknown.set(imdbId, true); return null; },
     );
@@ -386,13 +397,13 @@ export async function lookUpCinemetaPairs(
       const v3Videos = pairs ? cinemeta.videos : [];
       // Asked at once, so that the tail does not eat its wait. A failure here leaves v3's pairs;
       // nothing is remembered, v3 knows the title.
-      const live = pairs && preferLive(videos, v3Videos, pairs)
-        ? Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late])
+      const live = pairs && fetchLive && preferLive(videos, v3Videos, pairs)
+        ? Promise.race([Promise.resolve().then(() => fetchLive(imdbId)).catch(() => null), late])
         : null;
       let tail: Map<string, TailPair> | undefined;
       let tailLate = false;
       if (pairs?.size && titlesOf) {
-        const got = await Promise.race([tailPairs(meta, imdbId, pairs, titlesOf, fetchCinemeta).catch((e) => {
+        const got = await Promise.race([tailPairs(meta, imdbId, pairs, titlesOf, v3).catch((e) => {
           console.warn('[cinemeta] tail lookup failed for', imdbId, e?.message);
           return null;
         }), late]);

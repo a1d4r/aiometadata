@@ -5887,9 +5887,11 @@ const metaRoute = async function (req, res) {
         require('./lib/kpData').withKpData([result.meta]),
         require('./lib/tmdbLogoInfo').lookUpTmdbLogoInfo([result.meta], config),
         require('./lib/shikimori').lookUpShikimori([result.meta]),
-        require('./lib/cinemetaPairs').lookUpCinemetaPairs([result.meta], (imdbId, live) => (live
-          ? require('./lib/cinemetaLive').getLiveSeriesFromImdb(imdbId)
-          : require('./lib/imdb').getMetaFromImdb(imdbId, 'series')), undefined, require('./lib/kitsuImdbTitles').kitsuImdbTitles(config)),
+        require('./lib/cinemetaPairs').lookUpCinemetaPairs([result.meta], {
+          v3: (imdbId: string) => require('./lib/imdb').getMetaFromImdb(imdbId, 'series'),
+          live: (imdbId: string) => require('./lib/cinemetaLive').getLiveSeriesFromImdb(imdbId),
+          titlesOf: require('./lib/kitsuImdbTitles').kitsuImdbTitles(config),
+        }),
       ]);
       // Dates for episodes out that TMDB leaves undated, after the pairs: they match by TMDB's own dates.
       const [paired] = addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk)));
