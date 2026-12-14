@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cinemetaPairs, pairVideos, lookUpCinemetaPairs, manyHoles, HOLES_SHARE } from './cinemetaPairs';
+import { cinemetaPairs, pairVideos, lookUpCinemetaPairs, manyHoles, preferLive, HOLES_SHARE } from './cinemetaPairs';
 
 const day = (n: number) => new Date(Date.UTC(2020, 0, 1) + n * 86400000).toISOString();
 const tmdb = (season: number, episode: number, d: number | null, id = `tt1:${season}:${episode}`) =>
@@ -272,6 +272,35 @@ test('lookUpCinemetaPairs: cinemeta-live only for many holes, taken only with mo
   const full = await run('tt205', async () => live);
   assert.deepEqual(full.asked, [false]);
   assert.equal(full.paired, 8);
+});
+
+test('preferLive: one rule to ask cinemeta-live and to take it, holes within v3\'s dates on both sides', async () => {
+  // TMDB two parts a week, v3 one episode a week: 4 of 8 without a pair. Then 4 more episodes
+  // months after v3's last date, which v3 has not caught up with.
+  const videos = [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(1, e, Math.ceil(e / 2) * 14 - 7, `tt17:1:${e}`)),
+    ...[9, 10, 11, 12].map((e) => tmdb(1, e, 200 + e * 7, `tt17:1:${e}`)),
+  ];
+  const v3 = [cin(1, 1, 7), cin(1, 2, 21), cin(1, 3, 35), cin(1, 4, 49)];
+  const pairs = cinemetaPairs(videos, v3);
+  assert.equal(pairs.size, 4);
+  // Worth asking, and taken when it fills the holes.
+  assert.equal(preferLive(videos, v3, pairs), true);
+  const full = videos.map((v) => cin(1, v.episode, Number(v.episode <= 8 ? Math.ceil(v.episode / 2) * 14 - 7 : 200 + v.episode * 7)));
+  assert.equal(preferLive(videos, v3, pairs, full), true);
+  // More pairs only past v3's dates (v3's layout, and the later four): no hole filled, not taken.
+  const later = [...v3, ...[9, 10, 11, 12].map((e, n) => cin(1, 5 + n, 200 + e * 7))];
+  assert.equal(cinemetaPairs(videos, later).size > pairs.size, true);
+  assert.equal(preferLive(videos, v3, pairs, later), false);
+  const asked: boolean[] = [];
+  const meta = seriesMeta('tt17', '17', videos);
+  const [out] = (await lookUpCinemetaPairs([meta], async (_id, isLive) => { asked.push(Boolean(isLive)); return { videos: isLive ? later : v3 }; }, 1000))([meta]);
+  assert.deepEqual(asked, [false, true]);
+  assert.equal(out.videos.filter((v: any) => v.imdbSeason !== undefined).length, 4);
+  // v3 with more regular seasons than TMDB (anime cours): neither asked nor taken.
+  const cours = [cin(1, 1, 7), cin(2, 1, 21), cin(2, 2, 35), cin(2, 3, 49)];
+  assert.equal(preferLive(videos, cours, cinemetaPairs(videos, cours)), false);
+  assert.equal(preferLive(videos, cours, cinemetaPairs(videos, cours), full), false);
 });
 
 test('anime v3 splits into more seasons than TMDB keeps v3\'s pairs, holes or not', async () => {

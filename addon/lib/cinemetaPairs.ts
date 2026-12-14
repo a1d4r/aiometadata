@@ -21,7 +21,8 @@
  * The Apothecary Diaries as one season of 60), while cinemeta-live serves a copy of TMDB's. TVDB
  * joins some two-part episodes into one (The Crimson Rivers: 4 a season, TMDB and the streams 8),
  * and then one part of two pairs. So when v3 leaves many of TMDB's episodes within its dates
- * without a pair (manyHoles), cinemeta-live is asked too, and the answer with more pairs is taken.
+ * without a pair (manyHoles), cinemeta-live is asked too, and taken when it leaves fewer of those
+ * same episodes without one (preferLive).
  * Not when v3 has more regular seasons than TMDB: that is TVDB splitting anime into cours, and
  * cinemeta-live would pair every episode with itself however many holes v3 leaves (recaps TMDB
  * counts as episodes and TVDB moves to season 0).
@@ -224,18 +225,36 @@ export const HOLES_SHARE = 0.1;
  * up with, Изгой) or before its first are not counted: no layout pairs them.
  */
 export function manyHoles(videos: any[], cinemetaVideos: any[], pairs: Map<string, Pair>, now = Date.now()): boolean {
+  const { holes, within } = holesWithin(videos, cinemetaVideos, pairs, now);
+  return holes > within * HOLES_SHARE;
+}
+
+/** TMDB's episodes out within Cinemeta's dates (as manyHoles counts them), and those without a pair. */
+function holesWithin(videos: any[], cinemetaVideos: any[], pairs: Map<string, Pair>, now: number): { holes: number; within: number } {
   const dates = episodesOf(cinemetaVideos, false).map((e) => e.date).filter((d): d is number => d !== null);
-  if (!dates.length) return false;
+  if (!dates.length) return { holes: 0, within: 0 };
   const first = Math.min(...dates) - MATCH_WINDOW_MS;
   const last = Math.max(...dates) + MATCH_WINDOW_MS;
   const within = episodesOf(videos, false).filter((e) => e.date !== null && e.date <= now && e.date >= first && e.date <= last);
-  const holes = within.filter((e) => !pairs.has(`${e.season}:${e.episode}`)).length;
-  return holes > within.length * HOLES_SHARE;
+  return { holes: within.filter((e) => !pairs.has(`${e.season}:${e.episode}`)).length, within: within.length };
 }
 
 /** How many regular seasons (not 0) the videos have. */
 function regularSeasons(videos: any[]): number {
   return new Set(episodesOf(videos, false).map((e) => e.season)).size;
+}
+
+/**
+ * Whether cinemeta-live's pairs are taken over `pairs` (v3's, with the tail's), by one rule for
+ * asking and for taking: v3 has no more regular seasons than TMDB, leaves many holes (manyHoles),
+ * and live leaves fewer holes among the same episodes, TMDB's out within v3's dates. Pairs past
+ * v3's dates count on neither side: they fill no hole. Without `liveVideos` (not asked yet),
+ * whether live could be taken at all.
+ */
+export function preferLive(videos: any[], v3Videos: any[], pairs: Map<string, Pair>, liveVideos?: any[], now = Date.now()): boolean {
+  if (regularSeasons(v3Videos) > regularSeasons(videos) || !manyHoles(videos, v3Videos, pairs, now)) return false;
+  if (!liveVideos) return true;
+  return holesWithin(videos, v3Videos, cinemetaPairs(videos, liveVideos), now).holes < holesWithin(videos, v3Videos, pairs, now).holes;
 }
 
 /** An episode's pair in another IMDb title than the series' own (the tail of an anime). */
@@ -337,7 +356,8 @@ async function tailPairs(
  * late is no answer (imdbPairs: false, as v3 late): v3's pairs are the ones in doubt, and the late
  * answer fills the cache for the next. With `titlesOf`, the tail in other titles (tailPairs) is
  * looked up within the same wait, once v3 has paired something; late, the tail stays unpaired.
- * cinemeta-live is then weighed against v3's pairs and the tail's together, and taken whole.
+ * cinemeta-live is then weighed against v3's pairs and the tail's together (preferLive), and taken
+ * whole.
  */
 export async function lookUpCinemetaPairs(
   metas: any[],
@@ -363,9 +383,10 @@ export async function lookUpCinemetaPairs(
       const meta = metas.find((item) => imdbIdOf(item) === imdbId);
       const videos = meta.videos;
       const pairs = cinemeta !== LATE && hasVideos(cinemeta) ? cinemetaPairs(videos, cinemeta.videos) : null;
+      const v3Videos = pairs ? cinemeta.videos : [];
       // Asked at once, so that the tail does not eat its wait. A failure here leaves v3's pairs;
       // nothing is remembered, v3 knows the title.
-      const live = pairs && regularSeasons(cinemeta.videos) <= regularSeasons(videos) && manyHoles(videos, cinemeta.videos, pairs)
+      const live = pairs && preferLive(videos, v3Videos, pairs)
         ? Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late])
         : null;
       let tail: Map<string, TailPair> | undefined;
@@ -379,12 +400,11 @@ export async function lookUpCinemetaPairs(
         else if (got?.size) tail = got;
       }
       const all = tail ? new Map([...pairs!, ...[...tail].map(([key, t]): [string, Pair] => [key, [t.season, t.episode]])]) : pairs;
-      if (live && manyHoles(videos, cinemeta.videos, all!)) {
+      if (live && preferLive(videos, v3Videos, all!)) {
         const answer = await live;
-        const livePairs = answer !== LATE && hasVideos(answer) ? cinemetaPairs(videos, answer.videos).size : 0;
         if (answer === LATE) cinemeta = LATE;
-        else if (livePairs > all!.size) {
-          console.log(`[cinemeta] pairs from cinemeta-live for ${imdbId}: ${livePairs} > ${all!.size}`);
+        else if (hasVideos(answer) && preferLive(videos, v3Videos, all!, answer.videos)) {
+          console.log(`[cinemeta] pairs from cinemeta-live for ${imdbId}: ${cinemetaPairs(videos, answer.videos).size} over ${all!.size}`);
           cinemeta = answer;
           tail = undefined;
         }
