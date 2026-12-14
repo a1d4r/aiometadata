@@ -2,7 +2,7 @@ const axios: any = require('axios');
 const cheerio: any = require('cheerio');
 const { httpGet, httpHead }: any = require('../utils/httpClient');
 const { cacheWrapGlobal }: any = require('./getCache');
-const { fetchCinemeta, fetchCinemetaLive }: any = require('./cinemetaFetch');
+const { fetchCinemeta }: any = require('./cinemetaFetch');
 
 const imdbAxiosInstance = axios.create();
 
@@ -63,22 +63,6 @@ async function getMetaFromImdb(imdbId: string, type: string, stremioId?: string)
             return undefined;
         }
     }, TTL_24H);
-}
-
-// A series from cinemeta-live under the day's key, for the episode pairs (cinemetaPairs.ts):
-// the layout of TMDB where v3 has TVDB's. A key of its own, a day like v3's.
-async function getLiveSeriesFromImdb(imdbId: string): Promise<any> {
-    if (!imdbId) {
-        return undefined;
-    }
-    return await cacheWrapGlobal(`cinemeta-live-day:series:${imdbId}`, async () => {
-        try {
-            return (await fetchCinemetaLive(imdbId, httpGet)).data?.meta || undefined;
-        } catch (error: any) {
-            console.warn(`[cinemeta] cinemeta-live failed for ${imdbId}: ${error.message}`);
-            return undefined;
-        }
-    }, 24 * 60 * 60);
 }
 
 async function getMetaFromImdbIo(imdbId: string, type: string, stremioId?: string): Promise<any> {
@@ -524,7 +508,6 @@ async function scrapeSingleImdbResultByTitle(title: string, type: string): Promi
 
 export {
     getMetaFromImdb,
-    getLiveSeriesFromImdb,
     scrapeSingleImdbResultByTitle,
     getMetaFromImdbIo,
     getLogoFromImdb,
@@ -534,7 +517,6 @@ export {
 };
 module.exports = {
     getMetaFromImdb,
-    getLiveSeriesFromImdb,
     scrapeSingleImdbResultByTitle,
     getMetaFromImdbIo,
     getLogoFromImdb,

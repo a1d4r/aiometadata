@@ -5888,7 +5888,7 @@ const metaRoute = async function (req, res) {
         require('./lib/tmdbLogoInfo').lookUpTmdbLogoInfo([result.meta], config),
         require('./lib/shikimori').lookUpShikimori([result.meta]),
         require('./lib/cinemetaPairs').lookUpCinemetaPairs([result.meta], (imdbId, live) => (live
-          ? require('./lib/imdb').getLiveSeriesFromImdb(imdbId)
+          ? require('./lib/cinemetaLive').getLiveSeriesFromImdb(imdbId)
           : require('./lib/imdb').getMetaFromImdb(imdbId, 'series'))),
       ]);
       // Dates for episodes out that TMDB leaves undated, after the pairs: they match by TMDB's own dates.
