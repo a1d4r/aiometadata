@@ -304,8 +304,12 @@ export async function lookUpCinemetaPairs(
       if (pairs && regularSeasons(cinemeta.videos) <= regularSeasons(videos) && manyHoles(videos, cinemeta.videos, pairs)) {
         // A failure here leaves v3's pairs; nothing is remembered, v3 knows the title.
         const live = await Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late]);
+        const livePairs = live !== LATE && hasVideos(live) ? cinemetaPairs(videos, live.videos).size : 0;
         if (live === LATE) cinemeta = LATE;
-        else if (hasVideos(live) && cinemetaPairs(videos, live.videos).size > pairs.size) cinemeta = live;
+        else if (livePairs > pairs.size) {
+          console.log(`[cinemeta] pairs from cinemeta-live for ${imdbId}: ${livePairs} > ${pairs.size}`);
+          cinemeta = live;
+        }
       }
       found.set(imdbId, cinemeta === LATE ? null : cinemeta);
     } finally {
