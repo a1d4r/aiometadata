@@ -14,6 +14,10 @@
  * Any other v3 failure tries the same cinemeta-live key: without Cinemeta the series builder bakes
  * fallback ids into the meta cache for a week. A 404 is Cinemeta not knowing the title and ends
  * there. A movie stays on v3 only, redirects followed.
+ *
+ * The same cinemeta-live key is also asked for on its own (fetchCinemetaLive): when v3's TVDB layout
+ * leaves many of TMDB's episodes without a pair, the episode pairs take cinemeta-live's (TMDB's)
+ * layout if it pairs more (cinemetaPairs.ts, lookUpCinemetaPairs).
  */
 
 type Get = (url: string, options?: { maxRedirects?: number }) => Promise<any>;
@@ -32,7 +36,12 @@ export async function fetchCinemeta(type: string, imdbId: string, get: Get, now 
     if (!(status >= 300 && status < 400)) {
       console.warn(`[cinemeta] v3 failed for ${imdbId} (${error?.message}); trying cinemeta-live`);
     }
-    const day = now.toISOString().slice(0, 10).replace(/-/g, '');
-    return get(`${LIVE}/series/${imdbId}.json?d=${day}`);
+    return fetchCinemetaLive(imdbId, get, now);
   }
+}
+
+/** A series from cinemeta-live, under the UTC day's key. */
+export function fetchCinemetaLive(imdbId: string, get: Get, now = new Date()): Promise<any> {
+  const day = now.toISOString().slice(0, 10).replace(/-/g, '');
+  return get(`${LIVE}/series/${imdbId}.json?d=${day}`);
 }

@@ -16,6 +16,12 @@
  *
  * Runs on the way out, after the meta caches, on a copy: the pairs follow Cinemeta's own day-long
  * cache, and nothing here needs a cache cleared when it changes.
+ *
+ * No Cinemeta host has the right layout for every show. v3 has TVDB's, which anime need (TMDB runs
+ * The Apothecary Diaries as one season of 60), while cinemeta-live serves a copy of TMDB's. TVDB
+ * joins some two-part episodes into one (The Crimson Rivers: 4 a season, TMDB and the streams 8),
+ * and then one part of two pairs. So when v3 leaves many of TMDB's episodes within its dates
+ * without a pair (manyHoles), cinemeta-live is asked too, and the answer with more pairs is taken.
  */
 
 import { LRUCache } from 'lru-cache';
@@ -184,6 +190,29 @@ function matchSpecials(a: Ep[], b: Ep[]): Pair[] {
   return result;
 }
 
+// A share of TMDB's episodes out within Cinemeta's dates left without a pair, above which v3's
+// layout is checked against cinemeta-live's. Of 57 shows of all kinds on 2026-12-14 (western,
+// French, Russian, 13 anime, One Piece and Detective Conan): The Crimson Rivers left 18 of 32
+// (56%), Profilage 15 of 102 (15%: the same layout, its last two seasons dated weeks apart, some
+// paired with the wrong episode), the next Cassandre 2 of 38 (5.3%), Columbo 3 of 62 (4.8%, a
+// layout of its own on each host), One Piece 1 of 1180; 52 none. No anime left any.
+export const HOLES_SHARE = 0.1;
+
+/**
+ * Whether more than HOLES_SHARE of TMDB's episodes out (dated, not after `now`) that fall within
+ * Cinemeta's dates have no pair. Episodes after Cinemeta's last date (a season it has not caught
+ * up with, Изгой) or before its first are not counted: no layout pairs them.
+ */
+export function manyHoles(videos: any[], cinemetaVideos: any[], pairs: Map<string, Pair>, now = Date.now()): boolean {
+  const dates = episodesOf(cinemetaVideos, false).map((e) => e.date).filter((d): d is number => d !== null);
+  if (!dates.length) return false;
+  const first = Math.min(...dates) - MATCH_WINDOW_MS;
+  const last = Math.max(...dates) + MATCH_WINDOW_MS;
+  const within = episodesOf(videos, false).filter((e) => e.date !== null && e.date <= now && e.date >= first && e.date <= last);
+  const holes = within.filter((e) => !pairs.has(`${e.season}:${e.episode}`)).length;
+  return holes > within.length * HOLES_SHARE;
+}
+
 /**
  * The videos of a series with its Cinemeta pairs and TMDB order; `imdbId` is the series' own.
  * Without a match an episode keeps the builder's id, unless that id names the Cinemeta episode
@@ -230,14 +259,20 @@ function imdbIdOf(meta: any): string | null {
   return typeof meta.imdb_id === 'string' && /^tt\d+$/.test(meta.imdb_id) ? meta.imdb_id : null;
 }
 
+const LATE = Symbol('late');
+const hasVideos = (cinemeta: any) => Boolean(cinemeta) && Array.isArray(cinemeta.videos);
+
 /**
  * Looks up Cinemeta for the metas that take pairs (series built from TMDB, with an IMDb id) and
  * returns what puts the pairs on: imdbPairs, and the videos renumbered when Cinemeta answered.
- * Cinemeta comes through the addon's global cache (a day), as the series builder asks for it.
+ * Cinemeta comes through the addon's global cache (a day), as the series builder asks for it;
+ * `fetchCinemeta(imdbId, true)` asks cinemeta-live, for a show v3 leaves with many holes. Both
+ * answers count only within the one wait; cinemeta-live late is no answer (imdbPairs: false, as
+ * v3 late): v3's pairs are the ones in doubt, and the late answer fills the cache for the next.
  */
 export async function lookUpCinemetaPairs(
   metas: any[],
-  fetchCinemeta: (imdbId: string) => Promise<any>,
+  fetchCinemeta: (imdbId: string, live?: boolean) => Promise<any>,
   waitMs = envWait(),
 ): Promise<(metas: any[]) => any[]> {
   const found = new Map<string, any>();
@@ -248,13 +283,22 @@ export async function lookUpCinemetaPairs(
     }
     // A late answer still counts for the next request: a failure is remembered when it comes.
     const asked = Promise.resolve().then(() => fetchCinemeta(imdbId)).then(
-      (cinemeta) => { if (!cinemeta || !Array.isArray(cinemeta.videos)) unknown.set(imdbId, true); return cinemeta; },
+      (cinemeta) => { if (!hasVideos(cinemeta)) unknown.set(imdbId, true); return cinemeta; },
       () => { unknown.set(imdbId, true); return null; },
     );
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null); });
+    const late = new Promise<typeof LATE>((resolve) => { timer = setTimeout(resolve, waitMs, LATE); });
     try {
-      found.set(imdbId, await Promise.race([asked, late]));
+      let cinemeta = await Promise.race([asked, late]);
+      const videos = metas.find((meta) => imdbIdOf(meta) === imdbId).videos;
+      const pairs = cinemeta !== LATE && hasVideos(cinemeta) ? cinemetaPairs(videos, cinemeta.videos) : null;
+      if (pairs && manyHoles(videos, cinemeta.videos, pairs)) {
+        // A failure here leaves v3's pairs; nothing is remembered, v3 knows the title.
+        const live = await Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late]);
+        if (live === LATE) cinemeta = LATE;
+        else if (hasVideos(live) && cinemetaPairs(videos, live.videos).size > pairs.size) cinemeta = live;
+      }
+      found.set(imdbId, cinemeta === LATE ? null : cinemeta);
     } finally {
       clearTimeout(timer);
     }
@@ -263,7 +307,7 @@ export async function lookUpCinemetaPairs(
     const imdbId = imdbIdOf(meta);
     if (!imdbId || !found.has(imdbId)) return meta;
     const cinemeta = found.get(imdbId);
-    if (!cinemeta || !Array.isArray(cinemeta.videos)) return { ...meta, imdbPairs: false };
+    if (!hasVideos(cinemeta)) return { ...meta, imdbPairs: false };
     const tmdbId = typeof meta._tmdbId === 'string' && /^\d+$/.test(meta._tmdbId) ? meta._tmdbId : null;
     const videos = pairVideos(meta.videos, cinemeta.videos, imdbId, tmdbId);
     // Melange numbers a show by its pairs alone when imdbPairs is true, leaving out an episode

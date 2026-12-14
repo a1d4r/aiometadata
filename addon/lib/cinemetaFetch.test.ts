@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchCinemeta } from './cinemetaFetch';
+import { fetchCinemeta, fetchCinemetaLive } from './cinemetaFetch';
 
 const failure = (status?: number) => Object.assign(new Error(`status ${status}`), status ? { response: { status } } : {});
 const redirect = (status: number) => Object.assign(new Error(`status ${status}`), {
@@ -74,4 +74,11 @@ test('a movie stays on v3 only, redirects followed', async () => {
   assert.deepEqual(options, [undefined]);
   const failed = await run('movie', [failure(503)]);
   assert.equal(failed.asked.length, 1);
+});
+
+test('fetchCinemetaLive asks cinemeta-live under the UTC day, the key v3\'s fallback uses', async () => {
+  const asked: string[] = [];
+  const result = await fetchCinemetaLive('tt1', async (url: string) => { asked.push(url); return { data: { meta: { id: 'live' } } }; }, now);
+  assert.deepEqual(asked, [LIVE]);
+  assert.equal(result.data.meta.id, 'live');
 });

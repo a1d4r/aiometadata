@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cinemetaPairs, pairVideos, lookUpCinemetaPairs } from './cinemetaPairs';
+import { cinemetaPairs, pairVideos, lookUpCinemetaPairs, manyHoles, HOLES_SHARE } from './cinemetaPairs';
 
 const day = (n: number) => new Date(Date.UTC(2020, 0, 1) + n * 86400000).toISOString();
 const tmdb = (season: number, episode: number, d: number | null, id = `tt1:${season}:${episode}`) =>
@@ -216,4 +216,60 @@ test('anime v3 pairs in full is not asked of cinemeta-live (The Apothecary Diari
   assert.equal(byNumber(1, 57).id, 'tt26743760:3:9');
   assert.equal(byNumber(1, 58).id, 'tt26743760:3:10');
   assert.equal(out.videos.filter((v: any) => v.season > 0 && v.imdbSeason === undefined).length, 0);
+});
+
+test('manyHoles: unpaired episodes within Cinemeta\'s dates, not those after its last or not out yet', () => {
+  const videos = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(1, e, e * 7));
+  // Cinemeta knows nothing past E4: E5..E8 are a tail it has not caught up with, not holes.
+  const four = [cin(1, 1, 7), cin(1, 2, 14), cin(1, 3, 21), cin(1, 4, 28)];
+  assert.equal(manyHoles(videos, four, cinemetaPairs(videos, four)), false);
+  // One Cinemeta episode for two of TMDB's, aired the same day: half without a pair.
+  const twoParts = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(1, e, Math.ceil(e / 2) * 14 - 7));
+  const joined = [cin(1, 1, 7), cin(1, 2, 21), cin(1, 3, 35), cin(1, 4, 49)];
+  assert.equal(manyHoles(twoParts, joined, cinemetaPairs(twoParts, joined)), true);
+  // The same with none of it out yet: nothing counts.
+  assert.equal(manyHoles(twoParts, joined, new Map(), Date.UTC(2019, 0, 1)), false);
+  assert.equal(manyHoles(videos, [], new Map()), false);
+});
+
+test('manyHoles: up to HOLES_SHARE of the episodes without a pair is not many', () => {
+  const videos = Array.from({ length: 20 }, (_, e) => tmdb(1, e + 1, (e + 1) * 7));
+  const cinemeta = videos.map((v) => cin(1, v.episode, (v.episode) * 7));
+  const without = (n: number) => new Map([...cinemetaPairs(videos, cinemeta)].slice(n));
+  assert.equal(manyHoles(videos, cinemeta, without(Math.floor(20 * HOLES_SHARE))), false);
+  assert.equal(manyHoles(videos, cinemeta, without(Math.floor(20 * HOLES_SHARE) + 1)), true);
+});
+
+test('lookUpCinemetaPairs: cinemeta-live only for many holes, taken only with more pairs, within the one wait', async () => {
+  // TMDB two parts a week, v3 one episode a week: half without a pair. cinemeta-live as TMDB.
+  const videos = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(1, e, Math.ceil(e / 2) * 14 - 7, `tt2:1:${e}`));
+  const v3 = { videos: [cin(1, 1, 7), cin(1, 2, 21), cin(1, 3, 35), cin(1, 4, 49)] };
+  const live = { videos: [1, 2, 3, 4, 5, 6, 7, 8].map((e) => cin(1, e, Math.ceil(e / 2) * 14 - 7)) };
+  const run = async (imdbId: string, answer: (isLive: boolean) => Promise<any>, waitMs = 1000) => {
+    const asked: boolean[] = [];
+    const meta = seriesMeta(imdbId, '99', videos.map((v) => ({ ...v, id: v.id.replace('tt2', imdbId) })));
+    const [out] = (await lookUpCinemetaPairs([meta], (_id, isLive) => { asked.push(Boolean(isLive)); return answer(Boolean(isLive)); }, waitMs))([meta]);
+    return { asked, out, paired: out.videos.filter((v: any) => v.imdbSeason !== undefined).length };
+  };
+  const taken = await run('tt201', async (isLive) => (isLive ? live : v3));
+  assert.deepEqual(taken.asked, [false, true]);
+  assert.equal(taken.out.imdbPairs, true);
+  assert.equal(taken.paired, 8);
+  // cinemeta-live no better (the same TVDB layout): v3's pairs.
+  const same = await run('tt202', async () => v3);
+  assert.deepEqual(same.asked, [false, true]);
+  assert.equal(same.paired, 4);
+  // cinemeta-live down or empty: v3's pairs, and the title is not taken for unknown.
+  const down = await run('tt203', async (isLive) => { if (isLive) throw new Error('503'); return v3; });
+  assert.equal(down.paired, 4);
+  assert.equal((await run('tt203', async (isLive) => (isLive ? undefined : v3))).paired, 4);
+  assert.equal((await run('tt203', async (isLive) => (isLive ? live : v3))).paired, 8);
+  // cinemeta-live past the wait (shared with v3's): no answer this time, the late one is cached by the caller.
+  const slow = await run('tt204', (isLive) => (isLive ? new Promise((r) => setTimeout(r, 60, live)) : Promise.resolve(v3)), 20);
+  assert.equal(slow.out.imdbPairs, false);
+  assert.equal(slow.paired, 0);
+  // v3 with every episode paired: cinemeta-live is not asked.
+  const full = await run('tt205', async () => live);
+  assert.deepEqual(full.asked, [false]);
+  assert.equal(full.paired, 8);
 });
