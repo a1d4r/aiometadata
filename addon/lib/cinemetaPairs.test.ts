@@ -322,18 +322,22 @@ test('an anime tail IMDb keeps as another title pairs in that title (Bleach: Tho
   const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesOf))([meta]);
   assert.deepEqual(asked, ['tt0434665', 'tt14986406']);
   assert.equal(out.imdbPairs, true);
+  assert.equal('imdbTail' in out, false);
   const tail = out.videos.filter((v: any) => v.season === 2);
   assert.equal(tail.length, 50);
-  assert.deepEqual(tail.filter((v: any) => v.imdbId !== 'tt14986406' || v.id !== `tt14986406:${v.imdbSeason}:${v.imdbEpisode}`), []);
+  assert.deepEqual(tail.filter((v: any) => v.tailImdbId !== 'tt14986406' || v.id !== `tt14986406:${v.tailImdbSeason}:${v.tailImdbEpisode}`), []);
+  // Melange 0.81.0 reads imdbSeason/imdbEpisode as a pair in the series' own title: a tail has none.
+  assert.deepEqual(tail.filter((v: any) => 'imdbSeason' in v || 'imdbEpisode' in v || 'imdbId' in v), []);
   const perSeason: Record<number, number> = {};
-  for (const v of tail) perSeason[v.imdbSeason] = (perSeason[v.imdbSeason] || 0) + 1;
+  for (const v of tail) perSeason[v.tailImdbSeason] = (perSeason[v.tailImdbSeason] || 0) + 1;
   assert.deepEqual(perSeason, { 1: 13, 2: 13, 3: 14, 4: 10 });
   const e30 = tail.find((v: any) => v.episode === 30);
-  assert.deepEqual({ id: e30.id, imdbId: e30.imdbId, imdbSeason: e30.imdbSeason, imdbEpisode: e30.imdbEpisode, absoluteEpisode: e30.absoluteEpisode },
-    { id: 'tt14986406:3:4', imdbId: 'tt14986406', imdbSeason: 3, imdbEpisode: 4, absoluteEpisode: 396 });
-  // The series' own pairs are as before, without the field.
+  const { title: _t, released: _r, ...e30Fields } = e30;
+  assert.deepEqual(e30Fields,
+    { season: 2, episode: 30, id: 'tt14986406:3:4', tailImdbId: 'tt14986406', tailImdbSeason: 3, tailImdbEpisode: 4, absoluteEpisode: 396 });
+  // The series' own pairs are as before, without the fields.
   const own = out.videos.filter((v: any) => v.season === 1);
-  assert.equal(own.filter((v: any) => v.imdbSeason === undefined || 'imdbId' in v).length, 0);
+  assert.equal(own.filter((v: any) => v.imdbSeason === undefined || 'tailImdbId' in v).length, 0);
   assert.equal(own.find((v: any) => v.episode === 366).id.startsWith('tt0434665:16:'), true);
 });
 
@@ -347,7 +351,7 @@ test('Cardcaptor Sakura: Clear Card (TMDB S4) pairs in tt6279576 S1', async () =
   const s4 = out.videos.filter((v: any) => v.season === 4);
   assert.equal(s4.length, 22);
   assert.deepEqual(s4.map((v: any) => v.id), s4.map((v: any) => `tt6279576:1:${v.episode}`));
-  assert.equal(s4.every((v: any) => v.imdbId === 'tt6279576' && v.imdbSeason === 1 && v.imdbEpisode === v.episode), true);
+  assert.equal(s4.every((v: any) => v.tailImdbId === 'tt6279576' && v.tailImdbSeason === 1 && v.tailImdbEpisode === v.episode && !('imdbSeason' in v)), true);
   // Seasons 1-3 as without the tail.
   const strip = (v: any) => ({ id: v.id, imdbSeason: v.imdbSeason, imdbEpisode: v.imdbEpisode, absoluteEpisode: v.absoluteEpisode });
   assert.deepEqual(out.videos.filter((v: any) => v.season < 4).map(strip), before.videos.filter((v: any) => v.season < 4).map(strip));
@@ -381,7 +385,8 @@ test('a show without a tail is not looked up; a tail past the wait stays unpaire
   const meta = seriesMeta('tt9', '9', videos);
   const [full] = (await lookUpCinemetaPairs([meta], async () => v3, 1000, titlesOf))([meta]);
   assert.deepEqual(calls, []);
-  assert.equal(full.videos.filter((v: any) => v.imdbSeason !== undefined && !('imdbId' in v)).length, 4);
+  assert.equal(full.videos.filter((v: any) => v.imdbSeason !== undefined && !('tailImdbId' in v)).length, 4);
+  assert.equal('imdbTail' in full, false);
   // Episodes not out yet are no tail either.
   const later = [...videos, tmdb(2, 1, 100000, 'tt9:2:1')];
   const metaLater = seriesMeta('tt9', '9', later);
@@ -396,11 +401,14 @@ test('a show without a tail is not looked up; a tail past the wait stays unpaire
   const [late] = (await lookUpCinemetaPairs([metaTail], slow, 20, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
   assert.equal(late.imdbPairs, true);
   assert.equal(late.videos.filter((v: any) => v.season === 1 && v.imdbSeason !== undefined).length, 4);
-  assert.equal(late.videos.filter((v: any) => v.season === 2 && (v.imdbSeason !== undefined || 'imdbId' in v)).length, 0);
+  assert.equal(late.videos.filter((v: any) => v.season === 2 && (v.imdbSeason !== undefined || 'tailImdbId' in v)).length, 0);
+  // Marked, so that Melange holds the meta a minute rather than an hour.
+  assert.equal(late.imdbTail, 'late');
   await new Promise((r) => setTimeout(r, 80));
   // The late answer is no failure: the next request pairs the tail.
   const [next] = (await lookUpCinemetaPairs([metaTail], slow, 200, titlesBySeason({ 2: 'tt12' }).titlesOf))([metaTail]);
   assert.deepEqual(next.videos.filter((v: any) => v.season === 2).map((v: any) => v.id), ['tt12:1:1', 'tt12:1:2']);
+  assert.equal('imdbTail' in next, false);
 });
 
 test('the tail is paired before cinemeta-live is weighed: live pairing it with itself does not win', async () => {
@@ -417,7 +425,45 @@ test('the tail is paired before cinemeta-live is weighed: live pairing it with i
   const [withoutTail] = (await lookUpCinemetaPairs([meta], fetch, 1000))([meta]);
   assert.equal(withoutTail.videos.find((v: any) => v.season === 2 && v.episode === 1).id, 'tt13:2:1');
   const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesBySeason({ 2: 'tt14' }).titlesOf))([meta]);
-  assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.imdbId]),
+  assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.tailImdbId]),
     [1, 2, 3, 4].map((e) => [`tt14:1:${e}`, 'tt14']));
   assert.deepEqual(out.videos.filter((v: any) => v.season === 1).map((v: any) => v.id), [1, 2, 3, 4].map((e) => `tt13:1:${e}`));
+});
+
+test('a tail pairs in a title only when one of its dates matches: as many episodes years later are no pairs', async () => {
+  // fillGaps alone would pair the four by position: the lists are as long.
+  const videos = [1, 2, 3, 4, 5, 6, 7, 8].map((e) => tmdb(e <= 4 ? 1 : 2, e <= 4 ? e : e - 4, e * 7, `tt15:${e <= 4 ? 1 : 2}:${e <= 4 ? e : e - 4}`));
+  const v3 = { videos: [1, 2, 3, 4].map((e) => ({ ...cin(1, e, e * 7), id: `tt15:1:${e}` })) };
+  const other = { videos: [1, 2, 3, 4].map((e) => ({ ...cin(1, e, 3 * 365 + (e + 4) * 7), id: `tt16:1:${e}` })) };
+  const { fetch, asked } = cinemetaOf({ tt15: v3, tt16: other });
+  const meta = seriesMeta('tt15', '15', videos);
+  const [out] = (await lookUpCinemetaPairs([meta], fetch, 1000, titlesBySeason({ 2: 'tt16' }).titlesOf))([meta]);
+  assert.deepEqual(asked, ['tt15', 'tt16']);
+  assert.deepEqual(out.videos.filter((v: any) => v.season === 2).map((v: any) => [v.id, v.tailImdbId]),
+    [1, 2, 3, 4].map((e) => [`tt15:2:${e}`, undefined]));
+  assert.equal('imdbTail' in out, false);
+});
+
+test('kitsuImdbTitles asks Kitsu strictly: an episode past the last Kitsu entry is in no title', async () => {
+  // Without strict, id-mapper puts such an episode in the last entry, and its title.
+  const stubs: Record<string, any> = {
+    './id-mapper': {
+      resolveKitsuEpisodeFromTmdb: async (_t: number, _s: number, _e: number, _c: any, strict?: boolean) => (strict ? null : { kitsuId: 1 }),
+      getKitsuToImdbMapping: () => ({ imdb_id: 'tt20' }),
+    },
+    './animeEpisodeIds': { positive: (n: any) => Number(n) || null, mayBeAnime: () => true },
+  };
+  const saved: Record<string, any> = {};
+  for (const [name, exports] of Object.entries(stubs)) {
+    const path = require.resolve(name);
+    saved[path] = require.cache[path];
+    require.cache[path] = { id: path, filename: path, loaded: true, exports } as any;
+  }
+  try {
+    const { kitsuImdbTitles } = require('./kitsuImdbTitles');
+    const titles = await kitsuImdbTitles({})(seriesMeta('tt19', '19', []), [{ season: 2, episode: 1 }]);
+    assert.equal(titles.size, 0);
+  } finally {
+    for (const [path, held] of Object.entries(saved)) { if (held) require.cache[path] = held; else delete require.cache[path]; }
+  }
 });

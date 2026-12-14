@@ -29,9 +29,13 @@
  * TMDB also keeps in one series some anime IMDb splits into two titles (Bleach: TMDB S2, the 50
  * episodes of Thousand-Year Blood War, is IMDb's tt14986406 S1-S4), and the series' Cinemeta has
  * no pair for them. For an anime, the episodes out without a pair are looked up in kitsu-imdb
- * (titlesOf); those in another title pair by date with that title's Cinemeta and get
- *   id, imdbSeason, imdbEpisode  as above, in the other title
- *   imdbId                       the other title
+ * (titlesOf); those in another title pair by date with that title's Cinemeta, when at least one
+ * date matches, and get
+ *   id                                               <other title>:<its season>:<its episode>
+ *   tailImdbId, tailImdbSeason, tailImdbEpisode      the other title and the pair in it
+ * and no imdbSeason/imdbEpisode: a client that reads those as a pair in the series' own title
+ * (Melange 0.81.0) hides the tail as before. When the tail is not looked up within the wait while
+ * the series' own pairs are there, meta.imdbTail is "late", so that a client holds the meta briefly.
  * This tail is paired before cinemeta-live is weighed: live pairs it with itself, and would win
  * by those pairs.
  */
@@ -160,15 +164,19 @@ function episodesOf(videos: any[], season0: boolean): Ep[] {
     .map((v) => ({ season: v.season, episode: v.episode, date: dateOf(v.released) }));
 }
 
-/** TMDB "season:episode" -> Cinemeta pair. */
-export function cinemetaPairs(videos: any[], cinemetaVideos: any[]): Map<string, Pair> {
+/**
+ * TMDB "season:episode" -> Cinemeta pair. `anchored`: regular episodes pair only when at least one
+ * date matches; otherwise fillGaps pairs two lists as long by position, whatever their dates.
+ */
+export function cinemetaPairs(videos: any[], cinemetaVideos: any[], anchored = false): Map<string, Pair> {
   const pairs = new Map<string, Pair>();
   const keep = (a: Ep[], b: Ep[], chain: Pair[]) => {
     for (const [i, j] of chain) pairs.set(`${a[i].season}:${a[i].episode}`, [b[j].season, b[j].episode]);
   };
   const regular = episodesOf(videos, false).sort(byNumber);
   const cinRegular = episodesOf(cinemetaVideos, false).sort(byNumber);
-  keep(regular, cinRegular, fillGaps(chainByDate(regular, cinRegular), regular.length, cinRegular.length));
+  const chain = chainByDate(regular, cinRegular);
+  if (chain.length || !anchored) keep(regular, cinRegular, fillGaps(chain, regular.length, cinRegular.length));
   const specials = episodesOf(videos, true);
   const cinSpecials = episodesOf(cinemetaVideos, true);
   keep(specials, cinSpecials, matchSpecials(specials, cinSpecials));
@@ -259,9 +267,9 @@ export function pairVideos(videos: any[], cinemetaVideos: any[], imdbId: string,
       out.imdbEpisode = pair[1];
     } else if (other) {
       out.id = `${other.imdbId}:${other.season}:${other.episode}`;
-      out.imdbId = other.imdbId;
-      out.imdbSeason = other.season;
-      out.imdbEpisode = other.episode;
+      out.tailImdbId = other.imdbId;
+      out.tailImdbSeason = other.season;
+      out.tailImdbEpisode = other.episode;
     } else if (typeof v.id === 'string' && /^\d+:\d+:\d+$/.test(v.id)) {
       out.id = `tmdb:${v.id}`;
     } else if (tmdbId && typeof v.id === 'string' && v.id.startsWith(`${imdbId}:`) && taken.has(v.id.slice(imdbId.length + 1))) {
@@ -293,29 +301,9 @@ const hasVideos = (cinemeta: any) => Boolean(cinemeta) && Array.isArray(cinemeta
 export type TitlesOf = (meta: any, episodes: { season: number; episode: number }[]) => Promise<Map<string, string>>;
 
 /**
- * kitsu-imdb's title (TheBeastLT's imdb_mapping in id-mapper) of an anime's TMDB episodes, through
- * the Kitsu entry each falls in. Nothing for a series that is no anime. One episode at a time: the
- * first fills the caches (Kitsu, TMDB seasons) the rest read.
- */
-export function kitsuImdbTitles(config: any): TitlesOf {
-  return async (meta, episodes) => {
-    const titles = new Map<string, string>();
-    const anime = require('./animeEpisodeIds');
-    const tmdbId = anime.positive(meta?._tmdbId);
-    if (!tmdbId || !anime.mayBeAnime(meta)) return titles;
-    const mapper = require('./id-mapper');
-    for (const { season, episode } of episodes) {
-      const kitsu = await mapper.resolveKitsuEpisodeFromTmdb(tmdbId, season, episode, config).catch(() => null);
-      const imdbId = kitsu ? mapper.getKitsuToImdbMapping(kitsu.kitsuId)?.imdb_id : null;
-      if (typeof imdbId === 'string' && /^tt\d+$/.test(imdbId)) titles.set(`${season}:${episode}`, imdbId);
-    }
-    return titles;
-  };
-}
-
-/**
  * Pairs in other IMDb titles for the episodes out (dated, not after `now`, not specials) the
- * series' own pairs left out: each title's Cinemeta pairs by date the episodes titlesOf puts in it.
+ * series' own pairs left out: each title's Cinemeta pairs by date the episodes titlesOf puts in it,
+ * when at least one date matches (a title as long, aired years apart, would pair by position).
  * A title Cinemeta does not know is not asked again within the hour, as the series' own.
  */
 async function tailPairs(
@@ -335,7 +323,7 @@ async function tailPairs(
   for (const [title, held] of byTitle) {
     const cinemeta = await Promise.resolve().then(() => fetchCinemeta(title)).catch(() => null);
     if (!hasVideos(cinemeta)) { unknown.set(title, true); continue; }
-    for (const [key, [season, episode]] of cinemetaPairs(held, cinemeta.videos)) tail.set(key, { imdbId: title, season, episode });
+    for (const [key, [season, episode]] of cinemetaPairs(held, cinemeta.videos, true)) tail.set(key, { imdbId: title, season, episode });
   }
   return tail;
 }
@@ -357,7 +345,7 @@ export async function lookUpCinemetaPairs(
   waitMs = envWait(),
   titlesOf?: TitlesOf,
 ): Promise<(metas: any[]) => any[]> {
-  const found = new Map<string, { cinemeta: any; tail?: Map<string, TailPair> }>();
+  const found = new Map<string, { cinemeta: any; tail?: Map<string, TailPair>; tailLate?: boolean }>();
   await Promise.all([...new Set(metas.map(imdbIdOf).filter((id): id is string => id !== null))].map(async (imdbId) => {
     if (unknown.has(imdbId)) {
       found.set(imdbId, { cinemeta: null });
@@ -381,9 +369,14 @@ export async function lookUpCinemetaPairs(
         ? Promise.race([Promise.resolve().then(() => fetchCinemeta(imdbId, true)).catch(() => null), late])
         : null;
       let tail: Map<string, TailPair> | undefined;
+      let tailLate = false;
       if (pairs?.size && titlesOf) {
-        const got = await Promise.race([tailPairs(meta, imdbId, pairs, titlesOf, fetchCinemeta).catch(() => null), late]);
-        if (got && got !== LATE && got.size) tail = got;
+        const got = await Promise.race([tailPairs(meta, imdbId, pairs, titlesOf, fetchCinemeta).catch((e) => {
+          console.warn('[cinemeta] tail lookup failed for', imdbId, e?.message);
+          return null;
+        }), late]);
+        if (got === LATE) tailLate = true;
+        else if (got?.size) tail = got;
       }
       const all = tail ? new Map([...pairs!, ...[...tail].map(([key, t]): [string, Pair] => [key, [t.season, t.episode]])]) : pairs;
       if (live && manyHoles(videos, cinemeta.videos, all!)) {
@@ -396,7 +389,7 @@ export async function lookUpCinemetaPairs(
           tail = undefined;
         }
       }
-      found.set(imdbId, cinemeta === LATE ? { cinemeta: null } : { cinemeta, tail });
+      found.set(imdbId, cinemeta === LATE ? { cinemeta: null } : { cinemeta, tail, tailLate });
       if (tail) console.log(`[cinemeta] pairs in ${[...new Set([...tail.values()].map((t) => t.imdbId))].join(', ')} for ${tail.size} episodes of ${imdbId}`);
     } finally {
       clearTimeout(timer);
@@ -405,14 +398,16 @@ export async function lookUpCinemetaPairs(
   return (list) => list.map((meta) => {
     const imdbId = imdbIdOf(meta);
     if (!imdbId || !found.has(imdbId)) return meta;
-    const { cinemeta, tail } = found.get(imdbId)!;
+    const { cinemeta, tail, tailLate } = found.get(imdbId)!;
     if (!hasVideos(cinemeta)) return { ...meta, imdbPairs: false };
     const tmdbId = typeof meta._tmdbId === 'string' && /^\d+$/.test(meta._tmdbId) ? meta._tmdbId : null;
     const videos = pairVideos(meta.videos, cinemeta.videos, imdbId, tmdbId, tail);
     // Melange numbers a show by its pairs alone when imdbPairs is true, leaving out an episode
     // without one: with no pair at all it would show no episodes, so that counts as no answer.
     // A tail is only looked up next to pairs of the series' own, so it never makes this true.
-    return { ...meta, imdbPairs: videos.some((v) => v?.imdbSeason !== undefined), videos };
+    const imdbPairs = videos.some((v) => v?.imdbSeason !== undefined);
+    // The tail may pair on the next request: a client holds this meta briefly rather than an hour.
+    return tailLate && imdbPairs ? { ...meta, imdbPairs, imdbTail: 'late', videos } : { ...meta, imdbPairs, videos };
   });
 }
 
