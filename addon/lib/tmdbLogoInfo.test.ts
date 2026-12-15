@@ -32,7 +32,23 @@ let delayMs = 0;
   require.cache[file] = mod;
 }
 
-import { isKnownLogo, logoFileOf, logoRows, titleOf, lookUpTmdbLogoInfo, withLogoFields, withTmdbLogoInfo } from './tmdbLogoInfo';
+// Logos are measured from a table too (logoBrightness.test.ts measures real images): 1 (light) unless set.
+const measured: string[] = [];
+let lits: Record<string, number | Error> = {};
+{
+  const real = require('./logoBrightness');
+  require.cache[require.resolve('./logoBrightness')]!.exports = {
+    ...real,
+    measureLogo: async (file: string) => {
+      measured.push(file);
+      const lit = lits[file];
+      if (lit instanceof Error) throw lit;
+      return lit ?? 1;
+    },
+  };
+}
+
+import { isDarkLogo, logoInPlaceOf, isKnownLogo, logoFileOf, logoRows, titleOf, lookUpTmdbLogoInfo, withLogoFields, withTmdbLogoInfo } from './tmdbLogoInfo';
 
 const RU = '8YGHe69tPNbSaMbUwSo3AHkELKJ.png';
 const EN = 'enLogo.png';
@@ -94,6 +110,24 @@ describe('logoRows', () => {
   });
 });
 
+describe('logoInPlaceOf', () => {
+  const row = (file: string, lang: string | null, lit: number | null) => ({ file, lang, lit });
+  test('a light logo, or one not measured yet, stays', () => {
+    const own = row('a.png', 'ru', 0.9);
+    assert.equal(logoInPlaceOf(own, []), own);
+    const unknown = row('a.png', 'ru', null);
+    assert.equal(logoInPlaceOf(unknown, []), unknown);
+  });
+
+  test('a dark logo gives way to the first light one of its language, never of another', () => {
+    const dark = row('dark.png', 'ru', 0);
+    const ofTitle = [row('en.png', 'en', 1), dark, row('dark2.png', 'ru', 0.05), row('new.png', 'ru', null), row('light.png', 'ru', 0.98), row('light2.png', 'ru', 1)];
+    assert.equal(logoInPlaceOf(dark, ofTitle)?.file, 'light.png');
+    assert.equal(logoInPlaceOf(dark, [row('en.png', 'en', 1), dark]), null);
+    assert.equal(logoInPlaceOf(row('x.png', null, 0), [row('y.png', 'ru', 1), row('z.png', null, 1)])?.file, 'z.png');
+  });
+});
+
 describe('withLogoFields', () => {
   test('adds the language to a copy and keeps everything else as it is, Dates included', () => {
     const released = new Date('2014-11-05T00:00:00Z');
@@ -112,6 +146,12 @@ describe('withLogoFields', () => {
   test('nothing known, the meta itself', () => {
     const meta = { logo: cached(RU) };
     assert.equal(withLogoFields(meta, undefined), meta);
+  });
+
+  test('a logo in place of the tile\'s, or none', () => {
+    const meta = { id: 'tt1', logo: cached('dark.png') };
+    assert.deepEqual(withLogoFields(meta, { file: 'dark.png', lang: 'ru' }, { file: 'light.svg', lang: 'ru' }), { id: 'tt1', logo: cached('light.svg'), logoLang: 'ru' });
+    assert.deepEqual(withLogoFields({ ...meta, logoLang: 'ru' }, { file: 'dark.png', lang: 'ru' }, null), { id: 'tt1' });
   });
 });
 
@@ -229,6 +269,148 @@ describe('withTmdbLogoInfo', () => {
     const out = await withTmdbLogoInfo(metas, {});
     assert.equal(out[0].logoLang, 'ru');
     assert.deepEqual(calls, ['movie:700']);
+  });
+});
+
+describe('dark logos', () => {
+  const realCwd = process.cwd();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tmdblogos-dark-'));
+  let fresh: typeof import('./tmdbLogoInfo');
+  let shared: any;
+  const id = require.resolve('./tmdbLogoInfo');
+  const patriot = {
+    logos: [
+      { file_path: '/enPatriot.png', iso_639_1: 'en' },
+      { file_path: '/darkPatriot.png', iso_639_1: 'ru' },
+      { file_path: '/darkPatriot2.png', iso_639_1: 'ru' },
+      { file_path: '/lightPatriot.png', iso_639_1: 'ru' },
+    ],
+  };
+
+  before(() => {
+    // A module of its own, on a store of its own.
+    shared = require.cache[id];
+    delete require.cache[id];
+    process.chdir(dir);
+    fresh = require('./tmdbLogoInfo');
+    answers = {
+      'movie:2024': patriot,
+      'tv:61345': { logos: [{ file_path: '/enNation.png', iso_639_1: 'en' }, { file_path: '/darkNation.png', iso_639_1: 'ru' }] },
+    };
+    lits = { 'darkPatriot.png': 0, 'darkPatriot2.png': 0.05, 'lightPatriot.png': 1, 'darkNation.png': 0.01, 'enNation.png': 1 };
+  });
+
+  after(() => {
+    process.chdir(realCwd);
+    require.cache[id] = shared;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a dark logo gives way to a light one of its language, measured once', async () => {
+    calls.length = 0;
+    measured.length = 0;
+    const meta = { id: 'tt0187393', type: 'movie', _tmdbId: '2024', logo: cached('darkPatriot.png') };
+    const [out] = await fresh.withTmdbLogoInfo([meta], {});
+    assert.equal(out.logo, cached('lightPatriot.png'));
+    assert.equal(out.logoLang, 'ru');
+    assert.deepEqual(calls, ['movie:2024']);
+    assert.deepEqual(measured, ['darkPatriot.png', 'darkPatriot2.png', 'lightPatriot.png'], 'in TMDB order, not English');
+    assert.equal(fresh.isDarkLogo('darkPatriot'), true);
+    assert.equal(fresh.isDarkLogo('lightPatriot'), false);
+
+    calls.length = 0;
+    measured.length = 0;
+    const [again] = await fresh.withTmdbLogoInfo([meta], {});
+    assert.deepEqual(again, out);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(measured, []);
+  });
+
+  test('a dark logo with no light one of its language goes, logoLang with it', async () => {
+    const meta = { id: 'tt3843168', type: 'series', _tmdbId: '61345', logo: cached('darkNation.png'), name: 'Нация Z' };
+    const [out] = await fresh.withTmdbLogoInfo([meta], {});
+    assert.deepEqual(out, { id: 'tt3843168', type: 'series', _tmdbId: '61345', name: 'Нация Z' });
+    measured.length = 0;
+    await fresh.withTmdbLogoInfo([meta], {});
+    assert.deepEqual(measured, [], 'nothing left to measure');
+  });
+
+  test('a dark logo stored before titles were has its title read for a light one', async () => {
+    const BetterSqlite3 = require('better-sqlite3');
+    const db = new BetterSqlite3(path.join(dir, 'addon', 'data', 'tmdblogos.sqlite'));
+    db.prepare('INSERT INTO tmdb_logos (file, lang) VALUES (?, ?)').run('darkOld.png', 'ru');
+    db.close();
+    answers['movie:900'] = { logos: [{ file_path: '/darkOld.png', iso_639_1: 'ru' }, { file_path: '/lightOld.png', iso_639_1: 'ru' }] };
+    lits['darkOld.png'] = 0;
+    calls.length = 0;
+    const [out] = await fresh.withTmdbLogoInfo([{ type: 'movie', _tmdbId: '900', logo: cached('darkOld.png') }], {});
+    assert.equal(out.logo, cached('lightOld.png'));
+    assert.deepEqual(calls, ['movie:900']);
+  });
+
+  test('a title of a dark logo is read again daily: a light logo gone from TMDB no longer takes its place', async () => {
+    const meta = { id: 'tt0187393', type: 'movie', _tmdbId: '2024', logo: cached('darkPatriot.png') };
+    answers['movie:2024'] = { logos: patriot.logos.filter((l) => l.file_path !== '/lightPatriot.png') };
+    calls.length = 0;
+    assert.equal((await fresh.withTmdbLogoInfo([meta], {}))[0].logo, cached('lightPatriot.png'), 'not before a day');
+    assert.deepEqual(calls, []);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 25 * 3_600_000;
+    try {
+      const [out] = await fresh.withTmdbLogoInfo([meta], {});
+      assert.deepEqual(calls, ['movie:2024']);
+      assert.equal('logo' in out, false);
+      assert.equal('logoLang' in out, false);
+    } finally {
+      Date.now = realNow;
+      answers['movie:2024'] = patriot;
+    }
+  });
+
+  test('a dark logo TMDB has dropped from its title still gives way to a light one of the tile\'s title', async () => {
+    answers['movie:903'] = { logos: [{ file_path: '/darkY.png', iso_639_1: 'ru' }, { file_path: '/lightY.png', iso_639_1: 'ru' }] };
+    lits['darkY.png'] = 0;
+    const metas = [{ type: 'movie', _tmdbId: '903', logo: cached('darkY.png') }];
+    assert.equal((await fresh.withTmdbLogoInfo(metas, {}))[0].logo, cached('lightY.png'));
+    answers['movie:903'] = { logos: [{ file_path: '/lightY.png', iso_639_1: 'ru' }] };
+    const realNow = Date.now;
+    Date.now = () => realNow() + 25 * 3_600_000;
+    try {
+      calls.length = 0;
+      assert.equal((await fresh.withTmdbLogoInfo(metas, {}))[0].logo, cached('lightY.png'));
+      assert.deepEqual(calls, ['movie:903']);
+      calls.length = 0;
+      measured.length = 0;
+      assert.equal((await fresh.withTmdbLogoInfo(metas, {}))[0].logo, cached('lightY.png'));
+      assert.deepEqual([calls, measured], [[], []], 'nothing more to do');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('a logo that cannot be read never takes the place of a dark one', async () => {
+    const { UnreadableLogo } = require('./logoBrightness');
+    answers['movie:902'] = { logos: [{ file_path: '/darkX.png', iso_639_1: 'ru' }, { file_path: '/brokenX.png', iso_639_1: 'ru' }] };
+    lits['darkX.png'] = 0;
+    lits['brokenX.png'] = new UnreadableLogo('Could not decode brokenX.png');
+    measured.length = 0;
+    const metas = [{ type: 'movie', _tmdbId: '902', logo: cached('darkX.png') }];
+    const [out] = await fresh.withTmdbLogoInfo(metas, {});
+    assert.equal('logo' in out, false);
+    await fresh.withTmdbLogoInfo(metas, {});
+    assert.deepEqual(measured, ['darkX.png', 'brokenX.png'], 'not measured again the same day');
+  });
+
+  test('a logo not measured is sent as it is, and not measured again at once', async () => {
+    lits['xNet.png'] = new Error('TMDB down');
+    answers['movie:901'] = { logos: [{ file_path: '/xNet.png', iso_639_1: 'ru' }] };
+    measured.length = 0;
+    const metas = [{ type: 'movie', _tmdbId: '901', logo: cached('xNet.png') }];
+    const [out] = await fresh.withTmdbLogoInfo(metas, {});
+    assert.equal(out.logo, cached('xNet.png'));
+    assert.equal(out.logoLang, 'ru');
+    await fresh.withTmdbLogoInfo(metas, {});
+    assert.deepEqual(measured, ['xNet.png']);
   });
 });
 

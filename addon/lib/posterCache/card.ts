@@ -13,6 +13,8 @@
  * included. Until a Melange release uses it, a change to it stays in v1 and the cards
  * cached on the server and on the Dune are cleared; after that, a change is a new
  * version of the path. A failure is never answered with a picture: the shell would keep it.
+ * A logo measured too dark for the screen (tmdbLogoInfo.ts) is refused before the cache: tiles no
+ * longer carry it, and a card made with it before the measure is not sent again.
  */
 import * as crypto from 'node:crypto';
 import consola from 'consola';
@@ -21,7 +23,7 @@ import { CARD_V1_MASK } from './cardMask.js';
 import { etagMatches } from './proxyResponse.js';
 import { ImageQueueFull, inImageSlot } from './resize.js';
 import * as store from './store.js';
-import { isKnownLogo } from '../tmdbLogoInfo.js';
+import { isDarkLogo, isKnownLogo } from '../tmdbLogoInfo.js';
 import { OversizeImage, UpstreamRejected, fetchImage, isNotModified } from './upstream.js';
 import { envInt } from '../../utils/envNumber.js';
 
@@ -310,6 +312,7 @@ export function posterCardHandler() {
     const r = parseCardPath(req.path);
     if (!r) return fail(res, 404, 'Expected /poster-cache/card/v1/[n/<logo>.<png|svg>/]<fanart>.jpg');
 
+    if (r.logo && isDarkLogo(r.logo)) return fail(res, 404, 'Logo too dark for the card');
     const key = cardKey(r);
     const known = recentFailure(key);
     if (known) return fail(res, known, 'Card failed recently');

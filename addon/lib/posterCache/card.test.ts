@@ -290,6 +290,18 @@ describe('posterCardHandler', () => {
     assert.equal(r.headers['content-type'], 'image/jpeg');
   });
 
+  test('a logo measured too dark is refused: 404 before the cache, nothing fetched', async () => {
+    const db = new (require('better-sqlite3'))(path.join(dir, 'addon', 'data', 'tmdblogos.sqlite'));
+    const dark = 'dJHokMbljvjADYdit5fK5VQsXEG';
+    db.prepare('INSERT INTO tmdb_logos (file, lang, lit) VALUES (?, ?, ?)').run(`${dark}.png`, 'ru', 0);
+    db.close();
+    fetched.length = 0;
+    const r = await get(`/card/v1/n/${dark}.png/aJHokMbljvjADYdit5fK5VQsXEG.jpg`);
+    assert.equal(r.status, 404);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.deepEqual(fetched, []);
+  });
+
   test('a logo shown wider than its w500 copy is taken from the original', async () => {
     // As Джентльмены: TMDB gives 498x39 at w500 for a 1111x87 original.
     const wide = 'gJHokMbljvjADYdit5fK5VQsXEG';
