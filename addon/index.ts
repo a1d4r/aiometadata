@@ -5004,6 +5004,20 @@ const catalogRoute = async function (req, res) {
     }
   }
 
+  {
+    const { FRANCHISE_CATALOG_ID, franchiseCatalogMetas } = require('./lib/animeFranchise');
+    if (id === FRANCHISE_CATALOG_ID) {
+      // Melange: an anime's franchise, in place of a film's TMDB collection (animeFranchise.ts).
+      const sourceId = new URLSearchParams(extra || '').get('franchise') || '';
+      const franchiseConfig = { ...config, hideUnreleasedDigital: false };
+      let metas = sourceId ? await require('./lib/imdbRatingOnly').withImdbRatingOnly(await franchiseCatalogMetas(userUUID, franchiseConfig, sourceId)) : [];
+      // The same Melange fields as a tmdb.collection row's.
+      metas = await require('./lib/melangeTiles').withMelangeTileFields(await withCatalogCriticRatings(metas, config, req), config);
+      req.userConfig = config;
+      return respond(req, res, { metas });
+    }
+  }
+
   // Handle calendar-videos catalog
   if (id === 'calendar-videos' && type === 'series' && extra) {
     const logger = consola.withTag('Calendar');
@@ -5633,18 +5647,8 @@ const catalogRoute = async function (req, res) {
       if (metas !== responseData.metas) responseData = { ...responseData, metas };
     }
     if (Array.isArray(responseData?.metas) && req.params.forJellyfin !== '1') {
-      // Melange: IMDb ids matched for TMDB titles without one (imdbMatch.ts); tiles never wait for them.
-      const metas = await require('./lib/imdbMatch').withImdbIds(responseData.metas, config, false);
-      if (metas !== responseData.metas) responseData = { ...responseData, metas };
-    }
-    if (Array.isArray(responseData?.metas) && req.params.forJellyfin !== '1') {
-      // Each waits a little for new titles: side by side, the tiles wait for the slower one only.
-      const [withKinopoisk, addLogoInfo, addRussianAnime] = await Promise.all([
-        require('./lib/kpData').withKpData(responseData.metas),
-        require('./lib/tmdbLogoInfo').lookUpTmdbLogoInfo(responseData.metas, config),
-        require('./lib/shikimori').lookUpShikimori(responseData.metas),
-      ]);
-      const metas = addRussianAnime(addLogoInfo(withKinopoisk));
+      // Melange: IMDb matches, Kinopoisk, logoLang, Shikimori (melangeTiles.ts).
+      const metas = await require('./lib/melangeTiles').withMelangeTileFields(responseData.metas, config);
       if (metas !== responseData.metas) responseData = { ...responseData, metas };
     }
 
@@ -5883,7 +5887,7 @@ const metaRoute = async function (req, res) {
       // Opened by its matched IMDb id: that id, even over a guess the builder made (nameToImdb),
       // or Melange takes the meta for another title's.
       if (builtId !== stremioId && result.meta) result = { ...result, meta: { ...result.meta, imdb_id: stremioId } };
-      const [withKinopoisk, addLogoInfo, addRussianAnime, addCinemetaPairs] = await Promise.all([
+      const [withKinopoisk, addLogoInfo, addRussianAnime, addCinemetaPairs, addFranchise] = await Promise.all([
         require('./lib/kpData').withKpData([result.meta]),
         require('./lib/tmdbLogoInfo').lookUpTmdbLogoInfo([result.meta], config),
         require('./lib/shikimori').lookUpShikimori([result.meta]),
@@ -5892,9 +5896,10 @@ const metaRoute = async function (req, res) {
           live: (imdbId: string) => require('./lib/cinemetaLive').getLiveSeriesFromImdb(imdbId),
           titlesOf: require('./lib/kitsuImdbTitles').kitsuImdbTitles(config),
         }),
+        require('./lib/animeFranchise').lookUpAnimeFranchise([result.meta], config, userUUID),
       ]);
       // Dates for episodes out that TMDB leaves undated, after the pairs: they match by TMDB's own dates.
-      const [paired] = addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk)));
+      const [paired] = addFranchise(addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk))));
       const meta = require('./lib/releasedEpisodes').withReleasedEpisodes(paired, require('./lib/kpData').storedEpisodes(paired));
       if (meta !== result.meta) result = { ...result, meta };
     }

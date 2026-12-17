@@ -154,6 +154,7 @@ function parseAnimeApiTsv(text) {
     columns[name] = header.indexOf(name);
     if (columns[name] === -1) throw new Error(`animeApi TSV is missing the '${name}' column`);
   }
+  const titleColumn = header.indexOf('title');
 
   const rows = [];
   for (let i = 1; i < lines.length; i++) {
@@ -170,6 +171,8 @@ function parseAnimeApiTsv(text) {
     const imdb = tsvValue(parts[columns.imdb]);
 
     rows.push({
+      // Melange: the romaji title finds a special's own IMDb id by IMDb's suggestions (animeFranchise.ts).
+      title: titleColumn >= 0 ? tsvValue(parts[titleColumn]) || null : null,
       anidb: numeric('anidb'),
       anilist: numeric('anilist'),
       kitsu: numeric('kitsu'),
@@ -572,6 +575,7 @@ function processAndIndexData(data) {
     const imdbIds = toIdList(item.imdb_id);
     item.imdb_id = imdbIds[0] ?? null;
     item.multi_part = tmdbIds.length > 1 || imdbIds.length > 1;
+    item.imdb_ids = imdbIds; // Melange: every part's IMDb id, for a franchise (animeFranchise.ts)
 
     if (item.mal_id) {
       animeIdMap.set(item.mal_id, item);
@@ -1392,6 +1396,14 @@ async function getCinemetaVideosForImdbIoSeries(imdbId) {
 function getSiblingsByTvdbId(tvdbId) {
   if (!isInitialized) return [];
   return tvdbIdToAnimeListMap.get(parseInt(tvdbId, 10)) || [];
+}
+
+/** Melange: animeApi's title of an entry, romaji as a rule (animeFranchise.ts). */
+function getAnimeApiTitle(mapping) {
+  if (!animeApiIndex || !mapping) return null;
+  const row = (mapping.anilist_id != null && animeApiIndex.anilist.get(mapping.anilist_id))
+    || (mapping.mal_id != null && animeApiIndex.myanimelist.get(mapping.mal_id));
+  return row?.title || null;
 }
 
 function getSiblingsByImdbId(imdbId) {
@@ -3179,6 +3191,8 @@ module.exports = {
   getMappingByKitsuId,
   getMappingBySimklId,
   getSiblingsByTvdbId,
+  getSiblingsByImdbId,
+  getAnimeApiTitle,
   resolveKitsuIdFromTvdbSeason,
   resolveKitsuIdFromTmdbSeason,
   resolveKitsuIdForEpisodeByTmdb,
