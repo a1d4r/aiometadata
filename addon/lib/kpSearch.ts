@@ -27,11 +27,24 @@ const logger = consola.withTag('KP Search');
 const TIMEOUT_MS = 5000; // kp waits for kpu 4 s
 const TAIL_WAIT_MS = 6000; // a response waits for the added tiles this long from its start; Melange gives a search 10 s
 const PARTIAL_TTL_S = 300;
+// An entry that left out a tile for having no meta: kept an hour, not 12 h. getMeta swallows a quick Cinemeta
+// failure (and cacheWrapMetaSmart a config it cannot read) into null, so a tile left out by one comes back
+// within two hours: an hour of noMeta, then an hour of an entry another spelling wrote at its end.
+const LEFT_OUT_TTL_S = 3600;
 const MAX_QUERY = 100; // kp's limit
 const MAX_ADDED = 20; // TMDB lookups a search, the first in kp's order: Melange looks at the first 20
 // The search entry of the added tiles and kp's hits. Any change of what the entry holds (a tile, its
 // name, the fields of hits) raises the version: the old entries are then never read, nothing to clear.
-const TAIL_KEY = 'kp-tail:v3:';
+const TAIL_KEY = 'kp-tail:v4:';
+// A tile TMDB does not know waits this long for its meta (buildsMeta), and never past the response's wait
+// for the entry less META_MARGIN_MS: one slow build must not keep all of Kinopoisk's tiles out of the response.
+// A slow one stays, the entry partial; its build goes on and fills the meta cache.
+const META_WAIT_MS = 2500;
+const META_MARGIN_MS = 300;
+// A tt of no meta is not built again for an hour (NO_META_TTL_MS), whatever the query's spelling: an empty meta
+// is cached nowhere, and the tail's entry is per exact query. At most NO_META_MAX remembered.
+const NO_META_TTL_MS = 3600_000;
+const NO_META_MAX = 5000;
 
 export interface KpHit {
   kp: number;
@@ -42,6 +55,8 @@ export interface KpHit {
   year: number | null;
   votes: number;
   poster: string | null;
+  /** kp's /card answers the tt sent alone, as for a meta AIOMetadata has none of (kp.py card_alone). */
+  cardByTt: boolean;
 }
 
 export interface KpAnswer {
@@ -92,6 +107,7 @@ function hitOf(x: any): KpHit | null {
     year: Number.isInteger(x.year) ? x.year : null,
     votes: Number.isInteger(x.votes) && x.votes > 0 ? x.votes : 0,
     poster: isKpPoster(x.poster) ? x.poster : null, // a tile's 300x450 (kpCard.ts)
+    cardByTt: x.card_by_tt === true, // an older kp has none: buildsMeta decides
   };
 }
 
@@ -199,13 +215,18 @@ export function orderBySearch(metas: any[], hits: KpHit[], query: string, added:
  * (wordx's on Kinopoisk's names and votes). From hydrate(tt). A tile more than
  * YEAR_SLACK years off kp's is another title under the same tt, so it is not added. A tt TMDB does not
  * know at all («Леди Мэр», 2003) is a tile of what Kinopoisk says, its id, name, poster and year (its meta
- * is AIOMetadata's IMDb one, with Kinopoisk's fields, kpCard.ts). A tt TMDB knows as the other type, or whose tile TMDB search leaves out
- * (adult), adds nothing. hydrate throwing (TMDB failed) makes the answer partial.
+ * is AIOMetadata's IMDb one, with Kinopoisk's fields, kpCard.ts), if it has a meta: kp's card answers the tt
+ * alone (hit.cardByTt), or buildsMeta(tt) says AIOMetadata builds one (Cinemeta, TVDB, imdbMatch). A tile whose
+ * meta is null opened an empty card (Госпожа Кагуя, tt15807064: a Mini of shorts Cinemeta and Alloha do not have).
+ * buildsMeta failing or slow keeps the tile and makes the answer partial. A tt TMDB knows as the other type, or
+ * whose tile TMDB search leaves out (adult), adds nothing. hydrate throwing (TMDB failed) makes the answer partial.
  */
-export async function kpTailOf(head: any[], answer: KpAnswer, type: 'movie' | 'series', hydrate: (tt: string) => Promise<Hydrated>): Promise<{ metas: any[]; hits: KpHit[]; kpPartial?: true }> {
+export async function kpTailOf(head: any[], answer: KpAnswer, type: 'movie' | 'series', hydrate: (tt: string) => Promise<Hydrated>,
+  buildsMeta: (tt: string) => Promise<boolean>, deadline = Infinity): Promise<{ metas: any[]; hits: KpHit[]; kpPartial?: true; kpLeftOut?: true }> {
   const known = new Set(head.flatMap(idsOf));
   const todo = answer.hits.filter((h) => !known.has(h.tt) && !(h.tmdb && known.has(`tmdb:${h.tmdb}`))).slice(0, MAX_ADDED);
   let partial = !answer.complete;
+  let leftOut = false;
   const built = await mapWithLimit(todo, async (hit) => {
     let found: Hydrated;
     try {
@@ -214,7 +235,17 @@ export async function kpTailOf(head: any[], answer: KpAnswer, type: 'movie' | 's
       partial = true;
       return null;
     }
-    if (!found.known) return hit.name ? kpOnlyTile(hit, type) : null;
+    if (!found.known) {
+      if (!hit.name) return null;
+      if (hit.cardByTt) return kpOnlyTile(hit, type);
+      const wait = Math.min(META_WAIT_MS, deadline - Date.now() - META_MARGIN_MS);
+      const built = await within(buildsMeta(hit.tt).catch(() => null), wait);
+      if (built === null) partial = true;
+      if (built !== false) return kpOnlyTile(hit, type);
+      leftOut = true;
+      logger.info(`${hit.tt} (${type}, kp ${hit.kp}) left out of a search: no meta`);
+      return null;
+    }
     const meta = found.meta;
     if (!meta) return null;
     const year = yearOf(meta);
@@ -227,7 +258,7 @@ export async function kpTailOf(head: any[], answer: KpAnswer, type: 'movie' | 's
     idsOf(meta).forEach((id) => known.add(id));
     metas.push(meta);
   }
-  return partial ? { metas, hits: answer.hits, kpPartial: true } : { metas, hits: answer.hits };
+  return { metas, hits: answer.hits, ...(partial ? { kpPartial: true as const } : {}), ...(leftOut ? { kpLeftOut: true as const } : {}) };
 }
 
 function kpOnlyTile(hit: KpHit, type: 'movie' | 'series'): any {
@@ -238,7 +269,8 @@ function kpOnlyTile(hit: KpHit, type: 'movie' | 'series'): any {
 /** The search entry of the added tiles: a partial one for a few minutes, an error never. */
 export function classifyKpTail(result: any, error: any): { type: string; ttl: number | null } {
   if (error || !Array.isArray(result?.metas)) return { type: 'TEMPORARY_ERROR', ttl: 0 };
-  return result.kpPartial ? { type: 'PARTIAL', ttl: PARTIAL_TTL_S } : { type: 'SUCCESS', ttl: null };
+  if (result.kpPartial) return { type: 'PARTIAL', ttl: PARTIAL_TTL_S };
+  return result.kpLeftOut ? { type: 'SUCCESS', ttl: LEFT_OUT_TTL_S } : { type: 'SUCCESS', ttl: null };
 }
 
 /** TMDB's results, then the added tiles they do not have (the two entries may come from different hours). */
@@ -262,10 +294,42 @@ async function hydrateFromTmdb(tt: string, ctx: TailContext): Promise<Hydrated> 
   return { known: true, meta: metas[0] ?? null };
 }
 
+/**
+ * Whether the meta route builds a meta of the tt before Kinopoisk's card: the same call as metaRoute's
+ * (index.ts: imdbMatch's TMDB id, cacheWrapMetaSmart over getMeta, a title page's castCount), so its answer
+ * is the card's, and fills the meta cache the card then reads. A copy of those lines, kept in step by a test
+ * (kpSearch.test.ts reads metaRoute). The config is the catalog route's (viewer and rating overrides of a
+ * Jellyfin viewer), metaRoute's is the stored one: one and the same for Melange's shared config.
+ */
+async function routeBuildsMeta(tt: string, ctx: TailContext): Promise<boolean> {
+  const key = `${ctx.type}:${tt}`;
+  if ((noMeta.get(key) ?? 0) > Date.now()) return false;
+  const builtId = require('./imdbMatch').tmdbIdForMatchedImdb(ctx.type, tt) ?? tt;
+  const { withMetaCastCount } = require('./metaCastCount');
+  const result = await require('./getCache').cacheWrapMetaSmart(ctx.userUUID, builtId,
+    () => require('./getMeta').getMeta(ctx.type, ctx.language, builtId, ctx.config, ctx.userUUID, true),
+    undefined, { enableErrorCaching: true, maxRetries: 2, config: withMetaCastCount(ctx.config) }, ctx.type, true, false);
+  if (result?.meta) return true;
+  rememberNoMeta(key);
+  return false;
+}
+
+const noMeta = new Map<string, number>(); // `${type}:${tt}` -> until when it has no meta
+
+function rememberNoMeta(key: string, now = Date.now()): void {
+  noMeta.delete(key);
+  if (noMeta.size >= NO_META_MAX) {
+    for (const [k, until] of noMeta) if (until <= now) noMeta.delete(k);
+    while (noMeta.size >= NO_META_MAX) noMeta.delete(noMeta.keys().next().value!);
+  }
+  noMeta.set(key, now + NO_META_TTL_MS);
+}
+
 export interface TailDeps {
   cacheWrapSearch: (userUUID: string, key: string, method: () => Promise<any>, engine: string | null, options: any) => Promise<any>;
   askKp: (query: string, type: 'movie' | 'series') => Promise<KpAnswer>;
   hydrate: (tt: string, ctx: TailContext) => Promise<Hydrated>;
+  buildsMeta: (tt: string, ctx: TailContext) => Promise<boolean>;
   waitMs: number;
 }
 
@@ -273,6 +337,7 @@ const DEPS: TailDeps = {
   cacheWrapSearch: (...args) => require('./getCache').cacheWrapSearch(...args),
   askKp: (query, type) => askKp(query, type),
   hydrate: hydrateFromTmdb,
+  buildsMeta: routeBuildsMeta,
   waitMs: TAIL_WAIT_MS,
 };
 
@@ -305,7 +370,7 @@ export async function withKpTail(head: Promise<any>, ctx: TailContext, deps: Tai
     const answer = deps.askKp(query, type);
     const tmdb = await head.catch(() => null);
     if (!Array.isArray(tmdb?.metas)) return { metas: [], hits: [], kpPartial: true };
-    return kpTailOf(tmdb.metas, await answer, type, (tt) => deps.hydrate(tt, ctx));
+    return kpTailOf(tmdb.metas, await answer, type, (tt) => deps.hydrate(tt, ctx), (tt) => deps.buildsMeta(tt, ctx), started + deps.waitMs);
   }, ctx.engine, { ...ctx.cacheOptions, enableErrorCaching: false, resultClassifier: classifyKpTail })
     .catch((error: any) => {
       logger.warn(`Kinopoisk titles failed: ${error?.message}`);
