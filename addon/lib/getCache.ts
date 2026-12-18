@@ -1328,6 +1328,8 @@ const CATALOG_META_FIELDS = [
   'certification',
   'imdbRating',
   'country',
+  // Melange: a series has no `country`, only this list.
+  'countries',
   'status',
   'isAnime',
   'imdb_id',

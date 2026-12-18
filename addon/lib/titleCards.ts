@@ -22,10 +22,12 @@ export async function previewMeta(config: any, userUUID: string, type: Kind, id:
   const { applyMetaArt } = require('./metaArt');
   const scoped = { ...config, userUUID };
   const language = config?.language || 'en-US';
+  // Melange: an IMDb id matched to a TMDB title TMDB has no IMDb id for is built from that title, as in the meta route.
+  const builtId = require('./imdbMatch').tmdbIdForMatchedImdb(type, id) ?? id;
   const result = await cacheWrapMetaSmart(
     userUUID,
-    id,
-    () => getMeta(type, language, id, scoped, userUUID, false),
+    builtId,
+    () => getMeta(type, language, builtId, scoped, userUUID, false),
     undefined,
     { enableErrorCaching: true, maxRetries: 2, config: scoped },
     type,
@@ -33,6 +35,8 @@ export async function previewMeta(config: any, userUUID: string, type: Kind, id:
   );
   if (!result?.meta) return null;
   const meta = { ...result.meta };
+  // Opened by its matched IMDb id: that id, even over a guess the builder made (nameToImdb), as in the meta route.
+  if (builtId !== id) Object.assign(meta, { id, imdb_id: id, _imdbId: id });
   applyMetaArt(meta, scoped, type, '');
   return meta;
 }
@@ -79,14 +83,24 @@ async function titleCard(config: any, row: any, kind: Kind): Promise<any> {
   return card;
 }
 
-export async function titleCards(config: any, userUUID: string, rows: any[]): Promise<any[]> {
+// `full`: every card is the title's meta (Melange: the similar row, so its tiles carry what a collection's do).
+export async function titleCards(config: any, userUUID: string, rows: any[], full = hasAgeRatingCap(config)): Promise<any[]> {
   const { isAnimeTitle } = require('./jellyfin/canonicalIds');
   const scoped = { ...config, userUUID };
-  const full = hasAgeRatingCap(config);
   return mapWithConcurrency(rows, envInt('TITLE_CARD_CONCURRENCY', 8, 1), async (row: any) => {
     const kind: Kind = row.type === 'movie' ? 'movie' : 'series';
-    if (full || isAnimeTitle(String(row.id), kind)) {
-      return (await previewMeta(config, userUUID, kind, String(row.id)).catch(() => null)) ?? row;
+    const anime = isAnimeTitle(String(row.id), kind);
+    if (full || anime) {
+      const meta = await previewMeta(config, userUUID, kind, String(row.id)).catch(() => null);
+      if (anime) return meta ?? row;
+      // A meta without a backdrop (a film Simkl calls a series gets TVDB's bare series meta) takes the light card's.
+      if (meta?.background) return meta;
+      if (meta) {
+        const card = await titleCard(scoped, row, kind).catch(() => null);
+        // Not Simkl's art on wsrv.nl: Caddy does not pass it.
+        const ok = (url: any) => (url && !String(url).includes('wsrv.nl') ? url : null);
+        return { ...meta, background: ok(card?.background), landscapePoster: meta.landscapePoster || ok(card?.landscapePoster) };
+      }
     }
     return titleCard(scoped, row, kind).catch(() => row);
   });

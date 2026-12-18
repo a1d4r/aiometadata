@@ -4965,6 +4965,14 @@ function withCatalogCriticRatings(metas: any[], config: any, req: any): Promise<
   return criticRatingsWanted(config, req) ? metasWithCriticRatings(metas) : metas;
 }
 
+// Melange: the similar and anime franchise rows go out with the fields of a tmdb.collection row's tiles.
+async function melangeRowTiles(metas: any[], config: any, req: any): Promise<any[]> {
+  // The tiles may carry TMDB's vote_average as imdbRating; only an IMDb figure goes out.
+  const rated = await withCatalogCriticRatings(await require('./lib/imdbRatingOnly').withImdbRatingOnly(metas), config, req);
+  // Kinopoisk, logoLang, Shikimori (melangeTiles.ts), as on the other rows.
+  return req.params.forJellyfin === '1' ? rated : require('./lib/melangeTiles').withMelangeTileFields(rated, config);
+}
+
 const catalogRoute = async function (req, res) {
   const { userUUID, type, id, extra } = req.params;
   // `viewerConfig` is set only for a named viewer and `accountOwner` only by the Jellyfin server's reads, never from the request.
@@ -4993,14 +5001,12 @@ const catalogRoute = async function (req, res) {
     const { SIMILAR_CATALOG_ID, similarCatalogMetas } = require('./lib/similarCatalog');
     if (id === SIMILAR_CATALOG_ID) {
       const sourceId = new URLSearchParams(extra || '').get('similar') || '';
-      // Melange: the tiles carry TMDB's vote_average as imdbRating; only an IMDb figure goes out.
-      const { withImdbRatingOnly } = require('./lib/imdbRatingOnly');
       // Melange: recent Russian films often have no digital release in TMDB, so the shared config's
       // hideUnreleasedDigital would drop them here; rows and search keep them too.
       const similarConfig = { ...config, hideUnreleasedDigital: false };
-      const metas = sourceId ? await withImdbRatingOnly(await similarCatalogMetas(userUUID, similarConfig, type, sourceId)) : [];
+      const metas = sourceId ? await similarCatalogMetas(userUUID, similarConfig, type, sourceId) : [];
       req.userConfig = config;
-      return respond(req, res, { metas: await withCatalogCriticRatings(metas, config, req) });
+      return respond(req, res, { metas: await melangeRowTiles(metas, config, req) });
     }
   }
 
@@ -5010,11 +5016,9 @@ const catalogRoute = async function (req, res) {
       // Melange: an anime's franchise, in place of a film's TMDB collection (animeFranchise.ts).
       const sourceId = new URLSearchParams(extra || '').get('franchise') || '';
       const franchiseConfig = { ...config, hideUnreleasedDigital: false };
-      let metas = sourceId ? await require('./lib/imdbRatingOnly').withImdbRatingOnly(await franchiseCatalogMetas(userUUID, franchiseConfig, sourceId)) : [];
-      // The same Melange fields as a tmdb.collection row's.
-      metas = await require('./lib/melangeTiles').withMelangeTileFields(await withCatalogCriticRatings(metas, config, req), config);
+      const metas = sourceId ? await franchiseCatalogMetas(userUUID, franchiseConfig, sourceId) : [];
       req.userConfig = config;
-      return respond(req, res, { metas });
+      return respond(req, res, { metas: await melangeRowTiles(metas, config, req) });
     }
   }
 

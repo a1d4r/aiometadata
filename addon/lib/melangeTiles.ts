@@ -1,5 +1,5 @@
 // Melange: the fields Melange reads on catalog tiles, added on the way out (after the caches).
-// One place for every list of tiles: the catalog route's rows and the anime franchise row.
+// One place for every list of tiles: the catalog route's rows, the similar and the anime franchise rows.
 
 /** IMDb ids matched for TMDB titles without one, Kinopoisk's data, logoLang and Shikimori's Russian anime names. */
 export async function withMelangeTileFields(metas: any[], config: any): Promise<any[]> {

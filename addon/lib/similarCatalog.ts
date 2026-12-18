@@ -38,7 +38,8 @@ export async function similarCatalogMetas(userUUID: string, config: any, type: s
   const capped = hasAgeRatingCap(config);
   const unrated = allowsUnrated(config);
   const asked = capped ? rows : rows.slice(0, size);
-  const built = await titleCards(config, userUUID, asked);
+  // Melange: full metas, as a tmdb.collection row's: genres, countries, runtime, age rating.
+  const built = await titleCards(config, userUUID, asked, true);
   return built
     // Melange: a Simkl row whose card did not build goes out as Simkl gave it, an English name and
     // art on wsrv.nl, which Caddy does not pass; often it is of a type TMDB does not have (an OVA
