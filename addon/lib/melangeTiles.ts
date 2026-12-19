@@ -1,7 +1,7 @@
 // Melange: the fields Melange reads on catalog tiles, added on the way out (after the caches).
 // One place for every list of tiles: the catalog route's rows, the similar and the anime franchise rows.
 
-/** IMDb ids matched for TMDB titles without one, Kinopoisk's data, logoLang and Shikimori's Russian anime names. */
+/** IMDb ids matched for TMDB titles without one, Kinopoisk's data, logoLang, Shikimori's Russian anime names, Kinopoisk's Russian names of actors. */
 export async function withMelangeTileFields(metas: any[], config: any): Promise<any[]> {
   if (!Array.isArray(metas) || metas.length === 0) return metas;
   // Tiles never wait for the IMDb matches (imdbMatch.ts).
@@ -12,5 +12,6 @@ export async function withMelangeTileFields(metas: any[], config: any): Promise<
     require('./tmdbLogoInfo').lookUpTmdbLogoInfo(matched, config),
     require('./shikimori').lookUpShikimori(matched),
   ]);
-  return addRussianAnime(addLogoInfo(withKinopoisk));
+  // Russian names of actors need the kpId of withKpData (kpCast.ts).
+  return require('./kpCast').withRussianCast(addRussianAnime(addLogoInfo(withKinopoisk)));
 }

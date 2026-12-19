@@ -5917,7 +5917,9 @@ const metaRoute = async function (req, res) {
       ]);
       // Dates for episodes out that TMDB leaves undated, after the pairs: they match by TMDB's own dates.
       const [paired] = addFranchise(addCinemetaPairs(addRussianAnime(addLogoInfo(withKinopoisk))));
-      const meta = require('./lib/releasedEpisodes').withReleasedEpisodes(paired, require('./lib/kpData').storedEpisodes(paired));
+      const dated = require('./lib/releasedEpisodes').withReleasedEpisodes(paired, require('./lib/kpData').storedEpisodes(paired));
+      // Russian names of actors, by the kpId of withKpData (kpCast.ts).
+      const [meta] = await require('./lib/kpCast').withRussianCast([dated]);
       if (meta !== result.meta) result = { ...result, meta };
     }
 
