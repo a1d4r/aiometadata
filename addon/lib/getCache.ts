@@ -1369,6 +1369,8 @@ function projectAppExtrasForCatalogCache(appExtras: any): any {
     'writers',
     'writer',
     'producers',
+    // Melange: the number of a series' seasons (airedSeasons.ts).
+    'seasons',
   ];
 
   for (const field of fields) {
@@ -2075,6 +2077,7 @@ async function writeMetaComponentsWithConfig({ config, metaId, result, ttl = MET
     : [];
 
   const airWindowTtl = clampMetaTtlToAirWindow(meta, ttl);
+  delete meta.__nextSeasonAt; // Melange: only for the clamp (airedSeasons.ts)
   if (airWindowTtl !== ttl) {
     cacheLogger.debug(`[Meta] Holding ${metaId} to ${airWindowTtl}s so it lapses after the next episode airs (base ${ttl}s)`);
   }
@@ -2374,6 +2377,10 @@ async function reconstructMetaFromComponentsWithConfig({ config, metaId, type = 
     return { errorReason: 'missing required fields' };
   }
 
+  // Melange: a TMDB series cached before app_extras.seasons is built again, once (airedSeasons.ts); the
+  // cached meta goes out while the build fails (cacheWrapMetaSmart).
+  const lacksSeasons = require('./airedSeasons').lacksSeasonCount(reconstructedMeta);
+
   if (reconstructedMeta.type === 'series' && !includeVideos && !Array.isArray(reconstructedMeta.videos)) {
     reconstructedMeta.videos = [];
   }
@@ -2407,9 +2414,10 @@ async function reconstructMetaFromComponentsWithConfig({ config, metaId, type = 
   normalizeMetaReleaseAvailability(reconstructedMeta);
 
   const metaReconstructionKey = `meta:reconstructed:${metaId}`;
-  updateCacheHealth(metaReconstructionKey, 'hit', true);
+  updateCacheHealth(metaReconstructionKey, lacksSeasons ? 'miss' : 'hit', true);
 
-  return { meta: await projectMetaForUser(reconstructedMeta, config, { addonTrailers: includeVideos }) };
+  const projected = await projectMetaForUser(reconstructedMeta, config, { addonTrailers: includeVideos });
+  return lacksSeasons ? { errorReason: 'predates the season count', staleMeta: projected } : { meta: projected };
 }
 
 const CATALOG_VIEW_SKIPPED = new Set([
@@ -2495,6 +2503,8 @@ async function cacheWrapMetaSmart(userUUID: string, metaId: string, method: () =
     return reconstructedMeta;
   }
 
+  // Melange: a cached meta built again only for a field it lacks (airedSeasons.ts) goes out when the build fails.
+  const stale = reconstructedMeta?.staleMeta ? { meta: reconstructedMeta.staleMeta } : null;
   const failureReason = reconstructedMeta && reconstructedMeta.errorReason ? ` (reason: ${reconstructedMeta.errorReason})` : '';
   cacheLogger.debug(`[Meta] Component reconstruction failed for ${metaId}${failureReason}`);
   markUnsettled();
@@ -2520,17 +2530,24 @@ async function cacheWrapMetaSmart(userUUID: string, metaId: string, method: () =
     const retryReason = reconstructedAfterWait && reconstructedAfterWait.errorReason ? ` (reason: ${reconstructedAfterWait.errorReason})` : '';
     cacheLogger.debug(`[Meta] Generating full meta for ${metaId}${retryReason}`);
 
-    const result = await method();
+    let result;
+    try {
+      result = await method();
+    } catch (error) {
+      if (stale) return stale;
+      throw error;
+    }
 
     if (!result || !result.meta) {
       cacheLogger.debug(`[Meta] Method returned null/empty result for ${metaId}`);
-      return { meta: null };
+      return stale ?? { meta: null };
     }
 
     const meta = result.meta;
 
     if (meta.__degradedFallback) {
       delete meta.__degradedFallback;
+      if (stale) return stale;
       cacheLogger.warn(`[Meta] Skipping cache for degraded fallback result: ${metaId}`);
       applySeasonNumberingProjection(meta, config);
       applyContentRatingProjection(meta, config);

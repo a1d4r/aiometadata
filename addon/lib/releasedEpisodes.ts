@@ -9,7 +9,8 @@
  * approximate dates both:
  *   (a) between: an undated episode with one out after it (in any later season too: «След» has ~23
  *       seasons without a single date between dated ones) takes the date of the dated episode before it
- *       (as Cinemeta's stand-ins do), else of that one after it; an undated tail is left alone;
+ *       (as Cinemeta's stand-ins do), else of that one after it; an undated tail is left alone
+ *       (airedSeasons.ts counts the seasons of a tile by the same rule: change both together);
  *   (b) Alloha: an episode still undated or dated to come, whose number Alloha has in that season
  *       (kp service, /titles `episodes`, kpData.storedEpisodes), takes the date of Alloha's row
  *       (the earlier of the two). The kp service checks the year and the class.

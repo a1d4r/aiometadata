@@ -667,6 +667,8 @@ async function performTmdbSearch(type: string, query: string, language: string, 
         if(type === 'series') parsed.runtime  = Utils.parseRunTime(details.episode_run_time?.[0] ?? details.last_episode_to_air?.runtime ?? details.next_episode_to_air?.runtime ?? null);
         const cast = Utils.parseCast(withCastOverSeasons(details.credits, await castOverSeasons), config.castCount);
         parsed.app_extras = { releaseDates: details.release_dates, certification, certifications, cast };
+        // Melange: the number of seasons, as on the series' other tiles (airedSeasons.ts).
+        if (mediaType !== 'movie') parsed.app_extras.seasons = require('./airedSeasons').airedSeasonCount(details);
         if (mediaType === 'movie') parsed.country = Utils.parseCoutry(details.production_countries);
         parsed.countries = tmdbDetails(details).countries;
         return { parsed, details };

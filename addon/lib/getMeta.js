@@ -31,6 +31,7 @@ const { belongsToCollectionOf } = require('./tmdbCollection');
 const { creatorsOf } = require('./tmdbCreators');
 const { withCastOverSeasons } = require('./tmdbAggregateCast');
 const { ENGLISH, seasonsLackingText, withEnglishText, latestAiredLacksText } = require('./episodeText');
+const { airedSeasonCount, nextSeasonAt } = require('./airedSeasons'); // Melange: app_extras.seasons
 
 
 const logger = consola.withTag('Meta');
@@ -2055,6 +2056,12 @@ async function buildTmdbSeriesResponse(stremioId, seriesData, language, config, 
     ...tmdbDetails(seriesData),
     ...stampIds(allIds),
   };
+  // Melange: airedSeasons.ts. A tile's meta (no videos) lapses when the next season starts.
+  meta.app_extras.seasons = airedSeasonCount(seriesData);
+  if (!includeVideos) {
+    const nextSeason = nextSeasonAt(seriesData);
+    if (nextSeason) meta.__nextSeasonAt = nextSeason;
+  }
   if (runtime) {
     meta.runtime = Utils.parseRunTime(runtime);
   }

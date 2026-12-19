@@ -65,7 +65,11 @@ function statusBehindRelease(meta: any, now: number): boolean {
 
 function nextAirAt(meta: any, now: number): number | null {
   const videos = meta?.videos;
-  if (!Array.isArray(videos) || videos.length === 0) return null;
+  if (!Array.isArray(videos) || videos.length === 0) {
+    // Melange: a tile's meta has no videos; its season count changes when the next season starts (airedSeasons.ts).
+    const at = timeOf(meta?.__nextSeasonAt);
+    return at !== null && at > now ? at : null;
+  }
 
   let next: number | null = null;
   for (const video of videos) {
