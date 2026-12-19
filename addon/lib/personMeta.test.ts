@@ -23,13 +23,20 @@ stub('getTmdb', {
   personMovieCredits: async () => tmdb.movies,
   personTvCredits: async () => tmdb.shows,
 });
-stub('titleCards', { creditCards: async (_config: any, rows: any[]) => rows.map((row) => ({ ...row })) });
+// Full metas: the title's meta, or a light card for one whose meta does not build.
+const NO_META = new Set(['tmdb:603']);
+stub('titleCards', {
+  creditCards: async (_config: any, rows: any[]) => rows.map((row) => ({ ...row })),
+  titleCards: async (_config: any, _uuid: string, rows: any[], full: boolean) =>
+    rows.map((row) => (full && !NO_META.has(row.id) ? { id: row.id, type: row.type, name: row.name, runtime: '1h', _votes: row._votes } : { ...row, light: true })),
+});
+stub('getCache', { projectMetaForCatalogCache: ({ _votes, ...meta }: any) => meta });
 const RATINGS: Record<string, string> = { tt0108778: '8.9' };
 stub('imdbRatings', {  // read through imdbRatingOnly
   getImdbRatingStrings: async (ids: string[]) => new Map(ids.filter((id) => RATINGS[id]).map((id) => [id, RATINGS[id]])),
 });
 
-const { personMeta, rankTmdbCredits } = require('./personMeta');
+const { personMeta, rankTmdbCredits, personCatalogMetas } = require('./personMeta');
 const { normalizeTmdbPersonCreditsForCache } = require('./tmdbCacheNormalizers');
 
 const RU = { language: 'ru-RU' };
@@ -149,4 +156,44 @@ test('a credit carries the IMDb rating of its title, as a catalog tile does', as
   } finally {
     require.cache[require.resolve('./titleCards')]!.exports.creditCards = creditCards;
   }
+});
+
+const films = (n: number) => Array.from({ length: n }, (_, i) => ({ id: 1000 + i, title: `Фильм ${i}`, release_date: '2000-01-01', vote_count: 1000 - i, character: `Role ${i}` }));
+
+test('the person catalog pages one kind in the order of meta/person', async () => {
+  tmdb.movies.cast = films(25);
+  tmdb.shows.cast = [{ id: 1668, name: 'Друзья', first_air_date: '1994-09-22', vote_count: 8000, character: 'Chandler Bing', episode_count: 236 }];
+  const meta = await personMeta(RU, 'tmdb:14408');
+  const order = meta.credits.filter((c: any) => c.type === 'movie').map((c: any) => c.name);
+  const first = await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 0);
+  const second = await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 20);
+  assert.equal(first.length, 20);
+  assert.equal(second.length, 5);
+  assert.deepEqual([...first, ...second].map((m: any) => m.name), order);
+  assert.equal(first[0].runtime, '1h');
+  assert.equal(first[0].role, 'Role 0');
+  assert.deepEqual(first[0].personTypes, ['Actor']);
+  assert.deepEqual(await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 40), []);
+  const [friends] = await personCatalogMetas('u', RU, 'series', 'tmdb:14408', 0);
+  assert.equal(friends.name, 'Друзья');
+  assert.equal(friends.episodes, 236);
+  assert.equal(friends.role, 'Chandler Bing');
+});
+
+test('a credit whose meta does not build keeps its place as a light card', async () => {
+  tmdb.movies.cast = [
+    { id: 603, title: 'Матрица', release_date: '1999-03-31', vote_count: 9000, character: 'Neo' },
+    { id: 604, title: 'Матрица: Перезагрузка', release_date: '2003-05-15', vote_count: 8000, character: 'Neo' },
+  ];
+  const metas = await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 0);
+  assert.deepEqual(metas.map((m: any) => [m.name, !!m.light]), [['Матрица', true], ['Матрица: Перезагрузка', false]]);
+  assert.equal(metas[0].role, 'Neo');
+});
+
+test('the person catalog takes tmdb:<id> of a movie or series only', async () => {
+  assert.equal(await personCatalogMetas('u', RU, 'movie', 'tvdb:1', 0), null);
+  assert.equal(await personCatalogMetas('u', RU, 'movie', 'tt0108778', 0), null);
+  assert.equal(await personCatalogMetas('u', RU, 'anime', 'tmdb:14408', 0), null);
+  tmdb.person = {};
+  assert.equal(await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 0), null);
 });

@@ -4965,7 +4965,7 @@ function withCatalogCriticRatings(metas: any[], config: any, req: any): Promise<
   return criticRatingsWanted(config, req) ? metasWithCriticRatings(metas) : metas;
 }
 
-// Melange: the similar and anime franchise rows go out with the fields of a tmdb.collection row's tiles.
+// Melange: the similar, anime franchise and person rows go out with the fields of a tmdb.collection row's tiles.
 async function melangeRowTiles(metas: any[], config: any, req: any): Promise<any[]> {
   // The tiles may carry TMDB's vote_average as imdbRating; only an IMDb figure goes out.
   const rated = await withCatalogCriticRatings(await require('./lib/imdbRatingOnly').withImdbRatingOnly(metas), config, req);
@@ -5017,6 +5017,19 @@ const catalogRoute = async function (req, res) {
       const sourceId = new URLSearchParams(extra || '').get('franchise') || '';
       const franchiseConfig = { ...config, hideUnreleasedDigital: false };
       const metas = sourceId ? await franchiseCatalogMetas(userUUID, franchiseConfig, sourceId) : [];
+      req.userConfig = config;
+      return respond(req, res, { metas: await melangeRowTiles(metas, config, req) });
+    }
+  }
+
+  {
+    const { PERSON_CATALOG_ID, personCatalogMetas } = require('./lib/personMeta');
+    if (id === PERSON_CATALOG_ID) {
+      // Melange: a person's movies or series as full metas, 20 at a time (personMeta.ts).
+      const params = new URLSearchParams(extra || '');
+      const skip = Math.max(0, parseInt(params.get('skip') || '0', 10) || 0);
+      const metas = await personCatalogMetas(userUUID, config, type, params.get('person') || '', skip).catch(() => null);
+      if (!metas) return res.status(404).send({ error: "Person not found" });
       req.userConfig = config;
       return respond(req, res, { metas: await melangeRowTiles(metas, config, req) });
     }

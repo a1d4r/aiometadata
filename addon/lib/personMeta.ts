@@ -41,23 +41,26 @@ export function creditRole(meta: any): string | undefined {
 const personTypes = (meta: any): string[] | undefined =>
   Array.isArray(meta._personTypes) ? meta._personTypes.filter((kind: string) => kind !== 'GuestStar') : undefined;
 
+// What the person was on the title, from the credit row (the card built from it keeps its own fields).
+const creditFields = (credit: any) => ({ role: creditRole(credit), personTypes: personTypes(credit), episodes: credit._episodes });
+
+async function rankedCredits(config: any, person: any): Promise<any[]> {
+  const { personCredits } = require('./jellyfin/people');
+  const credits: any[] = (await personCredits(config, person)).filter((meta: any) => meta._personTypes?.length);
+  return person.source === 'tmdb' ? rankTmdbCredits(credits) : credits;
+}
+
 export async function personMeta(config: any, id: string): Promise<any | null> {
   const match = id.match(PERSON_ID);
   if (!match) return null;
-  const { personById, personCredits } = require('./jellyfin/people');
+  const { personById } = require('./jellyfin/people');
   const person = await personById(config, match[1], Number(match[2]));
   if (!person) return null;
 
-  let credits: any[] = (await personCredits(config, person)).filter((meta: any) => meta._personTypes?.length);
-  if (person.source === 'tmdb') credits = rankTmdbCredits(credits);
+  const credits = await rankedCredits(config, person);
   const { creditCards } = require('./titleCards');
   const { withImdbRatingOnly } = require('./imdbRatingOnly');
-  const cards: any[] = (await withImdbRatingOnly(await creditCards(config, credits))).map((meta: any) => ({
-    ...meta,
-    role: creditRole(meta),
-    personTypes: personTypes(meta),
-    episodes: meta._episodes,
-  }));
+  const cards: any[] = (await withImdbRatingOnly(await creditCards(config, credits))).map((meta: any) => ({ ...meta, ...creditFields(meta) }));
 
   return {
     id,
@@ -77,4 +80,28 @@ export async function personMeta(config: any, id: string): Promise<any | null> {
     },
     credits: cards.map((meta) => Object.fromEntries(CREDIT_FIELDS.filter((field) => meta[field]).map((field) => [field, meta[field]]))),
   };
+}
+
+// Melange: a person's movies or series as full metas, a page at a time, in the order of meta/person's credits.
+export const PERSON_CATALOG_ID = 'aiom.person';
+export const PERSON_PAGE_SIZE = 20;
+
+/**
+ * The credits of one kind from `skip`, `PERSON_PAGE_SIZE` at most, each the title's meta as a
+ * tmdb.collection tile, plus role, personTypes and episodes. One tile per credit, in order: one whose
+ * meta does not build goes out as a light card. Not tmdb:<id>, or no such person: null.
+ */
+export async function personCatalogMetas(userUUID: string, config: any, type: string, personId: string, skip: number): Promise<any[] | null> {
+  const match = personId.match(PERSON_ID);
+  if (!match || match[1] !== 'tmdb' || (type !== 'movie' && type !== 'series')) return null;
+  const { personById } = require('./jellyfin/people');
+  const person = await personById(config, 'tmdb', Number(match[2]));
+  if (!person) return null;
+  const credits = (await rankedCredits(config, person))
+    .filter((meta: any) => (meta.type === 'movie' ? 'movie' : 'series') === type)
+    .slice(skip, skip + PERSON_PAGE_SIZE);
+  const { titleCards } = require('./titleCards');
+  const { projectMetaForCatalogCache } = require('./getCache');
+  const built: any[] = await titleCards(config, userUUID, credits, true);
+  return built.map((meta, i) => ({ ...projectMetaForCatalogCache(meta), ...creditFields(credits[i]) }));
 }
