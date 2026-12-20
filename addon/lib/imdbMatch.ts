@@ -20,8 +20,10 @@ import type { getByTmdbId } from './id-mappings';
  * (melange-vps reports/imdb-match.md): 42 matched, none wrong.
  *
  * Titles of any language also take the IMDb id other sources give them, when they give one:
- * Kinopoisk (the kp service's POST /imdb: Alloha's table, kpu's stored cards) and the addon's id
- * mappings (dins, Wikidata). That id must be IMDb's title of the kind and the year (±1) by its own
+ * Kinopoisk (the kp service's POST /imdb: Alloha's table, kpu's stored cards), the addon's id
+ * mappings (dins, Wikidata) and IMDb's datasets (the imdbds service: the one IMDb title of the kind
+ * with one of the title's names and its year; an id only they give also needs one of IMDb's two
+ * actors of it in TMDB's cast, when TMDB has one: namesakes of a year are many). That id must be IMDb's title of the kind and the year (±1) by its own
  * suggestion entry (Kinopoisk names a film for TMDB's mini-series «Меньшее зло», and a whole
  * anthology for its later season), and TMDB must not link it to another title. Sources naming
  * different ids, or one naming another id than the Russian match, are a doubt: no id
@@ -32,6 +34,7 @@ import type { getByTmdbId } from './id-mappings';
  * Matches live in their own SQLite file and are never dropped for lack of use: a watchlist or a
  * history keeps the IMDb id and opens the title by it. Read from the environment:
  *   IMDB_MATCH                  0 turns it all off: no imdb_id added, no IMDb id rerouted (the store is kept);
+ *   IMDB_DATASETS_URL           the imdbds service, http://imdbds:8080 (empty: IMDb's datasets are not asked);
  *   IMDB_MATCH_WAIT_MS          how long a meta waits for a title never matched (2500 by default;
  *                               0 never waits); catalog and search tiles never wait.
  */
@@ -44,6 +47,8 @@ const SUGGEST_INTERVAL_MS = 300;
 const TIMEOUT_MS = 10_000;
 // kp answers /imdb from its tables, without asking anyone.
 const KP_TIMEOUT_MS = 3000;
+// imdbds answers from its index, a few milliseconds.
+const DATASETS_TIMEOUT_MS = 2000;
 const QUEUE_LIMIT = 2000;
 const RETRY_MS = 10 * 60_000;
 const IMDB_PAUSE_MS = 10 * 60_000;
@@ -66,7 +71,7 @@ const YEAR_SLACK = 1;
 export type Kind = 'movie' | 'tv';
 
 /** Why a title has the id it has, or none. */
-export type ExternalVia = 'kp' | 'mappings';
+export type ExternalVia = 'kp' | 'mappings' | 'datasets';
 export type Via = 'tmdb' | 'match' | ExternalVia;
 /** 'rejected' is only ever written by hand (docs/aiometadata-fork.md): a wrong id taken off for good. */
 export type Miss = 'not-russian' | 'no-candidate' | 'ambiguous' | 'conflict' | 'no-cast' | 'disputed' | 'mismatch' | 'rejected';
@@ -125,6 +130,7 @@ const QIDS: Record<Kind, Set<string>> = {
   tv: new Set(['tvSeries', 'tvMiniSeries']),
 };
 // An id another source gives is checked on its own entry: a concert TMDB keeps as a movie is often IMDb's TV special.
+// The same kinds as KINDS of melange-vps imdbds (server/imdbds/imdbds.py): change both.
 const ENTRY_QIDS: Record<Kind, Set<string>> = {
   movie: new Set([...QIDS.movie, 'tvSpecial']),
   tv: QIDS.tv,
@@ -285,6 +291,8 @@ export interface Deps {
   suggest(query: string): Promise<Suggestion[]>;
   /** The IMDb ids other sources give the title, Kinopoisk's first. Throws when a source could not be asked. */
   externalIds(kind: Kind, tmdbId: string): Promise<ExternalIds>;
+  /** The id IMDb's datasets give the title by its names and year; nothing when they could not be asked. */
+  datasetIds(facts: Facts): Promise<ExternalIds>;
 }
 
 // More ids than this from the other sources is a doubt without asking IMDb about each.
@@ -293,18 +301,27 @@ const MAX_EXTERNAL = 3;
 /** Matches one TMDB title. Throws when TMDB, IMDb or another source could not be asked: such a title is tried again later. */
 export async function matchTitle(kind: Kind, tmdbId: string, deps: Deps): Promise<Outcome> {
   // The other sources first: they answer from their own tables, and when one fails nothing else is asked.
-  const external = await deps.externalIds(kind, tmdbId);
+  const fromSources = await deps.externalIds(kind, tmdbId);
   const facts = factsOf(kind, tmdbId, await deps.details(kind, tmdbId));
   const { year } = facts;
-  const miss = (reason: Miss): Outcome => ({ imdb: null, via: null, reason, year, ...(external.partial ? { partial: true } : {}) });
   if (facts.tmdbImdb) return { imdb: facts.tmdbImdb, via: 'tmdb', reason: null, year };
+  const fromDatasets = await deps.datasetIds(facts);
+  const external: ExternalIds = { ids: [...fromSources.ids, ...fromDatasets.ids], partial: fromSources.partial || fromDatasets.partial };
+  const miss = (reason: Miss): Outcome => ({ imdb: null, via: null, reason, year, ...(external.partial ? { partial: true } : {}) });
   const named = [...new Set(external.ids.map((id) => id.imdb))];
   if (named.length > MAX_EXTERNAL) return miss('disputed');
   // Only an id that is IMDb's title of the kind and year counts, against a match too: a source's
   // wrong kind (a film for a mini-series) must not take a match away. One suggestion request an id.
+  // An id only the datasets give (a name and a year) also needs an actor in common, when TMDB has a cast.
   const fitting = async (ids: string[]): Promise<string[]> => {
     const out: string[] = [];
-    for (const id of ids) if (entryFits(facts, id, await deps.suggest(id))) out.push(id);
+    for (const id of ids) {
+      const entries = await deps.suggest(id);
+      if (!entryFits(facts, id, entries)) continue;
+      const byNameOnly = external.ids.every((other) => other.imdb !== id || other.via === 'datasets');
+      if (byNameOnly && facts.cast.size > 0 && castHits(facts, entries.find((entry) => entry.id === id)!) === 0) continue;
+      out.push(id);
+    }
     return out;
   };
   let reason: Miss;
@@ -399,11 +416,12 @@ function warn(message: string): void {
   }
 }
 
-const CHECKS_VERSION = 1;
+const CHECKS_VERSION = 2;
 
 /**
- * What a new kind of check owes the misses stored before it (PRAGMA user_version). Version 1, ids
- * other sources give: every miss is checked again when next shown, but one taken off by hand.
+ * What a new kind of check owes the misses stored before it (PRAGMA user_version): every miss is
+ * checked again when next shown, but one taken off by hand. Version 1: ids Kinopoisk and the id
+ * mappings give; 2: IMDb's datasets.
  */
 export function migrate(db: BetterSqlite3.Database): void {
   if (Number(db.pragma('user_version', { simple: true })) >= CHECKS_VERSION) return;
@@ -614,6 +632,39 @@ export function mappingIds(kind: Kind, tmdbId: string, lookup: typeof getByTmdbI
   return { ids: typeof imdb === 'string' && IMDB_ID.test(imdb) ? [{ imdb, via: 'mappings' }] : [], partial: false };
 }
 
+export interface DatasetsClient {
+  url: string;
+  fetch: typeof fetch;
+}
+
+/**
+ * IMDb's datasets (melange-vps imdbds, POST /lookup): the one IMDb title of the kind with one of the title's
+ * names and a start year ±1. Not set, down, no index yet or a refusal: nothing, and a miss waits as long as any
+ * (not partial: an outage of imdbds must not send every title shown back to TMDB and IMDb each hour).
+ */
+export async function datasetIds(facts: Facts, client: DatasetsClient): Promise<ExternalIds> {
+  const none: ExternalIds = { ids: [], partial: false };
+  if (!client.url || facts.year === null || facts.titles.length === 0) return none;
+  try {
+    const res = await client.fetch(`${client.url.replace(/\/+$/, '')}/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ type: facts.kind, year: facts.year, names: facts.titles.map((title) => title.slice(0, MAX_QUERY)) }),
+      signal: AbortSignal.timeout(DATASETS_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      warn(`IMDb's datasets answered ${res.status}`);
+      return none;
+    }
+    const imdb = ((await res.json()) as any)?.imdb;
+    return { ids: typeof imdb === 'string' && IMDB_ID.test(imdb) ? [{ imdb, via: 'datasets' }] : [], partial: false };
+  } catch (error) {
+    warn(`IMDb's datasets not asked: ${(error as Error)?.name === 'TimeoutError' ? 'timed out' : 'network error'}`);
+    return none;
+  }
+}
+
 /** Every other source, Kinopoisk's first. kp failing pauses kp for every title (IMDB_PAUSE_MS), but for a 400: that is the title's own. */
 async function externalIds(kind: Kind, tmdbId: string): Promise<ExternalIds> {
   const sources: Array<() => Promise<ExternalIds> | ExternalIds> = [
@@ -643,6 +694,7 @@ function networkDeps(config: any): Deps {
     }, key()),
     find: (imdbId) => tmdbGet(`/find/${imdbId}`, { external_source: 'imdb_id' }, key()),
     externalIds,
+    datasetIds: (facts) => datasetIds(facts, { url: String(process.env.IMDB_DATASETS_URL || '').trim(), fetch }),
     suggest: async (query) => {
       await suggestTurn();
       try {

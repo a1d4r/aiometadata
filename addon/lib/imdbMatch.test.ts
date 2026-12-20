@@ -29,6 +29,8 @@ import {
   withImdbIds,
   type Deps,
   type ExternalId,
+  type DatasetsClient,
+  datasetIds,
   type KpClient,
   kpIds,
   mappingIds,
@@ -71,11 +73,12 @@ const ANSWERS: Record<string, any> = {
   tt15462626: { d: [sg('tt15462626', 'Boney M: The Greatest Hits', 'tvSpecial', 2001, '')] },
   tt33517752: { d: [sg('tt33517752', 'The Beauty', 'tvSeries', 2026, 'Evan Peters, Anthony Ramos')] },
   tt0000002: { d: [sg('tt0000002', 'Bayan bool 2', 'movie', 2024, '')] },
+  tt0000003: { d: [sg('tt0000003', 'Bayan bool', 'movie', 2023, 'Aleksandr Kuznetsov')] },
   // IMDb answers an id it does not have with fuzzy titles, not an empty list.
   tt99999998: { d: [sg('tt9999999', 'Something', 'movie', 2023, '')] },
 };
 
-function deps(details: any, found: Record<string, any> = {}, calls: string[] = [], others: ExternalId[] = []): Deps {
+function deps(details: any, found: Record<string, any> = {}, calls: string[] = [], others: ExternalId[] = [], datasets: string | null = null): Deps {
   return {
     details: async () => details,
     find: async (id) => found[id] ?? { movie_results: [], tv_results: [] },
@@ -84,6 +87,7 @@ function deps(details: any, found: Record<string, any> = {}, calls: string[] = [
       return parseSuggestions(ANSWERS[query] ?? { d: [] });
     },
     externalIds: async () => ({ ids: others, partial: false }),
+    datasetIds: async () => ({ ids: datasets ? [{ imdb: datasets, via: 'datasets' }] : [], partial: false }),
   };
 }
 
@@ -267,6 +271,61 @@ describe('matchTitle: ids other sources give', () => {
   });
 });
 
+describe('matchTitle: IMDb\'s datasets', () => {
+  test('an id only the datasets give needs an actor in common, when TMDB has a cast', async () => {
+    assert.deepEqual(await matchTitle('movie', '1237078', deps(kholop, {}, [], [], 'tt34412103')),
+      { imdb: 'tt34412103', via: 'datasets', reason: null, year: 2023 });
+    const noOne = { ...kholop, credits: cast('Somebody Else') };
+    assert.equal((await matchTitle('movie', '1237078', deps(noOne, {}, [], [], 'tt34412103'))).reason, 'mismatch', 'a namesake of the year');
+    const concert = { title: 'Boney M: The Greatest Hits', original_title: 'Boney M: The Greatest Hits', original_language: 'en', release_date: '2001-01-01' };
+    assert.equal((await matchTitle('movie', '156018', deps(concert, {}, [], [], 'tt15462626'))).via, 'datasets', 'no cast at TMDB: name and year');
+  });
+
+  test('another source naming the same id needs no actor; naming another one is a doubt', async () => {
+    const noOne = { ...kholop, credits: cast('Somebody Else') };
+    assert.equal((await matchTitle('movie', '1237078', deps(noOne, {}, [], [{ imdb: 'tt34412103', via: 'kp' }], 'tt34412103'))).via, 'kp');
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, {}, [], [{ imdb: 'tt34412103', via: 'kp' }], 'tt0000003'))).reason,
+      'disputed');
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, {}, [], [{ imdb: 'tt34412103', via: 'kp' }], 'tt0000002'))).via,
+      'kp', 'a namesake of the datasets without an actor in common disputes nothing');
+  });
+
+  test('the datasets are asked after TMDB, and not when TMDB has the id', async () => {
+    let asked = 0;
+    const d = { ...deps({ ...kholop, external_ids: { imdb_id: 'tt0000009' } }), datasetIds: async () => { asked++; return { ids: [], partial: false }; } };
+    assert.equal((await matchTitle('movie', '1', d)).via, 'tmdb');
+    assert.equal(asked, 0);
+  });
+});
+
+describe('datasetIds', () => {
+  const facts = factsOf('movie', '1237078', kholop);
+  const client = (reply: () => Response, sent: any[] = []): DatasetsClient => ({
+    url: 'http://imdbds:8080',
+    fetch: (async (url: string, init: any) => { sent.push([url, JSON.parse(init.body)]); return reply(); }) as any,
+  });
+  const json = (body: any, status = 200) => () => new Response(JSON.stringify(body), { status });
+
+  test('the one title by the names and the year', async () => {
+    const sent: any[] = [];
+    assert.deepEqual(await datasetIds(facts, client(json({ imdb: 'tt34412103' }), sent)),
+      { ids: [{ imdb: 'tt34412103', via: 'datasets' }], partial: false });
+    assert.deepEqual(sent, [['http://imdbds:8080/lookup', { type: 'movie', year: 2023, names: ['Баян боол', 'Kholop. Once Upon a Time in Mongolia'] }]]);
+    assert.deepEqual(await datasetIds(facts, client(json({ imdb: null }))), { ids: [], partial: false });
+  });
+
+  test('down, without an index or refusing is nothing, not partial; no URL or no year asks nothing', async () => {
+    assert.deepEqual(await datasetIds(facts, client(json({ error: 'no index yet' }, 503))), { ids: [], partial: false });
+    assert.deepEqual(await datasetIds(facts, client(json({ error: 'year' }, 400))), { ids: [], partial: false });
+    assert.deepEqual(await datasetIds(facts, { ...client(json({})), fetch: (async () => { throw new TypeError('fetch failed'); }) as any }),
+      { ids: [], partial: false });
+    const sent: any[] = [];
+    assert.deepEqual(await datasetIds(facts, { ...client(json({}), sent), url: '' }), { ids: [], partial: false });
+    assert.deepEqual(await datasetIds(factsOf('movie', '1', { ...kholop, release_date: '' }), client(json({}), sent)), { ids: [], partial: false });
+    assert.equal(sent.length, 0);
+  });
+});
+
 describe('kpIds and mappingIds', () => {
   const client = (reply: () => Response, stored: string | null | undefined, sent: any[] = []): KpClient => ({
     url: 'http://kp:8080/',
@@ -361,7 +420,7 @@ describe('titleOf', () => {
 });
 
 describe('migrate', () => {
-  test('misses stored before ids of other sources are checked again, once, but not one taken off by hand', () => {
+  test('misses stored before new sources are checked again, once a version, but not one taken off by hand', () => {
     const Database = require('better-sqlite3');
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE imdb_match (k TEXT PRIMARY KEY, imdb TEXT, via TEXT, reason TEXT,
@@ -376,7 +435,10 @@ describe('migrate', () => {
     assert.deepEqual(db.prepare('SELECT k, expires_at FROM imdb_match ORDER BY k').all(), [
       { k: 'tmdb:movie:1', expires_at: 0 }, { k: 'tmdb:movie:4', expires_at: NOW + DAY },
       { k: 'tmdb:tv:2', expires_at: NOW + DAY }, { k: 'tmdb:tv:3', expires_at: 4102444800000 }]);
-    assert.equal(db.pragma('user_version', { simple: true }), 1);
+    assert.equal(db.pragma('user_version', { simple: true }), 2);
+    db.pragma('user_version = 1');
+    migrate(db);
+    assert.equal(db.prepare("SELECT expires_at FROM imdb_match WHERE k = 'tmdb:movie:4'").get().expires_at, 0, 'version 1 to 2: the datasets');
     db.close();
   });
 });
