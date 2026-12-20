@@ -28,6 +28,11 @@ import {
   tmdbIdForMatchedImdb,
   withImdbIds,
   type Deps,
+  type ExternalId,
+  type KpClient,
+  kpIds,
+  mappingIds,
+  migrate,
   type Row,
   type Suggestion,
 } from './imdbMatch';
@@ -58,9 +63,19 @@ const ANSWERS: Record<string, any> = {
   ] },
   'tochka nol': { d: [sg('tt31811424', 'Tochka nol', 'tvSeries', 2024, 'Marina Aleksandrova, Konstantin Beloshapka')] },
   gornolyzhka: { d: [sg('tt38493359', 'Gornolyzhka', 'tvSeries', undefined, 'Oleg Taktarov, Polina Maksimova')] },
+  // IMDb's entries of ids other sources give (reports/imdb-scraper-2026-12-20.md).
+  tt34412103: { d: [sg('tt34412103', 'Bayan bool', 'movie', 2023, 'Aleksandr Kuznetsov, Erdenebileg Ganbold')] },
+  tt27251639: { d: [sg('tt27251639', 'Menshee zlo', 'movie', 2022, 'Polina Agureeva, Viktor Dobronravov')] },
+  tt30700692: { d: [sg('tt30700692', 'Menshee zlo', 'tvMiniSeries', 2023, 'Viktor Dobronravov, Aleksey Rozin')] },
+  tt13207736: { d: [sg('tt13207736', 'Monster', 'tvSeries', 2022, 'Evan Peters, Charlie Hunnam')] },
+  tt15462626: { d: [sg('tt15462626', 'Boney M: The Greatest Hits', 'tvSpecial', 2001, '')] },
+  tt33517752: { d: [sg('tt33517752', 'The Beauty', 'tvSeries', 2026, 'Evan Peters, Anthony Ramos')] },
+  tt0000002: { d: [sg('tt0000002', 'Bayan bool 2', 'movie', 2024, '')] },
+  // IMDb answers an id it does not have with fuzzy titles, not an empty list.
+  tt99999998: { d: [sg('tt9999999', 'Something', 'movie', 2023, '')] },
 };
 
-function deps(details: any, found: Record<string, any> = {}, calls: string[] = []): Deps {
+function deps(details: any, found: Record<string, any> = {}, calls: string[] = [], others: ExternalId[] = []): Deps {
   return {
     details: async () => details,
     find: async (id) => found[id] ?? { movie_results: [], tv_results: [] },
@@ -68,8 +83,22 @@ function deps(details: any, found: Record<string, any> = {}, calls: string[] = [
       calls.push(query);
       return parseSuggestions(ANSWERS[query] ?? { d: [] });
     },
+    externalIds: async () => ({ ids: others, partial: false }),
   };
 }
+
+const kholop = {
+  original_title: 'Баян боол', title: 'Kholop. Once Upon a Time in Mongolia', original_language: 'mn', origin_country: ['MN'],
+  release_date: '2023-03-03', credits: cast('Aleksandr Kuznetsov'),
+};
+const menshee = {
+  original_name: 'Меньшее зло', name: 'The Lesser Evil', original_language: 'ru', origin_country: ['RU'],
+  first_air_date: '2022-06-03', aggregate_credits: cast('Алексей Розин', 'Виктор Добронравов'),
+};
+const borden = {
+  original_name: 'Monster: The Lizzie Borden Story', name: 'Monster: The Lizzie Borden Story', original_language: 'en',
+  origin_country: ['US'], first_air_date: '2026-10-01', aggregate_credits: cast('Ella Beatty'),
+};
 
 describe('names and numbers', () => {
   test('Russian is romanized as IMDb does', () => {
@@ -175,6 +204,110 @@ describe('matchTitle', () => {
   });
 });
 
+describe('matchTitle: ids other sources give', () => {
+  test('a title of any language takes the id Kinopoisk gives, checked on IMDb', async () => {
+    const calls: string[] = [];
+    const others: ExternalId[] = [{ imdb: 'tt34412103', via: 'kp' }, { imdb: 'tt34412103', via: 'kp' }];
+    assert.deepEqual(await matchTitle('movie', '1237078', deps(kholop, {}, calls, others)),
+      { imdb: 'tt34412103', via: 'kp', reason: null, year: 2023 });
+    assert.deepEqual(calls, ['tt34412103'], 'no title query: the title is not Russian');
+    const concert = { title: 'Boney M: The Greatest Hits', original_title: 'Boney M: The Greatest Hits', original_language: 'en', release_date: '2001-01-01' };
+    assert.equal((await matchTitle('movie', '156018', deps(concert, {}, [], [{ imdb: 'tt15462626', via: 'mappings' }]))).via, 'mappings',
+      'a concert TMDB keeps as a movie is a TV special on IMDb');
+  });
+
+  test('an id of another kind or year is no one\'s: a film for a mini-series, an anthology for its later season', async () => {
+    assert.deepEqual(await matchTitle('tv', '299939', deps(borden, {}, [], [{ imdb: 'tt13207736', via: 'kp' }])),
+      { imdb: null, via: null, reason: 'mismatch', year: 2026 });
+    const film = { ...menshee, aggregate_credits: { cast: [] } };
+    assert.equal((await matchTitle('tv', '229156', deps(film, {}, [], [{ imdb: 'tt27251639', via: 'kp' }]))).reason, 'mismatch');
+    assert.equal((await matchTitle('tv', '1', deps({ ...borden, first_air_date: '' }, {}, [], [{ imdb: 'tt13207736', via: 'kp' }]))).reason,
+      'mismatch', 'a title without a year is a doubt');
+  });
+
+  test('sources naming different ids of the kind and year, or another one than the Russian match, are a doubt', async () => {
+    const two: ExternalId[] = [{ imdb: 'tt34412103', via: 'kp' }, { imdb: 'tt0000002', via: 'mappings' }];
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, {}, [], two))).reason, 'disputed');
+    assert.equal((await matchTitle('tv', '318158', deps(krasota, {}, [], [{ imdb: 'tt33517752', via: 'kp' }]))).reason, 'disputed');
+    assert.deepEqual(await matchTitle('tv', '318158', deps(krasota, {}, [], [{ imdb: 'tt34829929', via: 'mappings' }])),
+      { imdb: 'tt34829929', via: 'match', reason: null, year: 2026 }, 'a source agreeing with the match');
+    const four: ExternalId[] = ['tt1', 'tt2', 'tt3', 'tt4'].map((imdb) => ({ imdb, via: 'kp' as const }));
+    const calls: string[] = [];
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, {}, calls, four))).reason, 'disputed');
+    assert.deepEqual(calls, [], 'too many ids are not asked about');
+  });
+
+  test('an id not of the kind or year, or one IMDb does not have, disputes nothing', async () => {
+    const wrong: ExternalId[] = [{ imdb: 'tt34412103', via: 'kp' }, { imdb: 'tt99999998', via: 'kp' }];
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, {}, [], wrong))).imdb, 'tt34412103');
+    assert.deepEqual(await matchTitle('tv', '318158', deps(krasota, {}, [], [{ imdb: 'tt27251639', via: 'kp' }])),
+      { imdb: 'tt34829929', via: 'match', reason: null, year: 2026 }, 'a film Kinopoisk names does not take the match away');
+  });
+
+  test('a Russian title the match misses takes the id another source gives; TMDB linking it elsewhere is a conflict', async () => {
+    const calls: string[] = [];
+    const lesser = menshee;
+    const got = await matchTitle('tv', '229156', deps(lesser, {}, calls, [{ imdb: 'tt30700692', via: 'mappings' }]));
+    assert.deepEqual(got, { imdb: 'tt30700692', via: 'mappings', reason: null, year: 2022 });
+    assert.deepEqual(calls, ['menshee zlo', 'the lesser evil', 'tt30700692']);
+    const found = { tt34412103: { movie_results: [{ id: 5 }], tv_results: [] } };
+    assert.equal((await matchTitle('movie', '1237078', deps(kholop, found, [], [{ imdb: 'tt34412103', via: 'kp' }]))).reason, 'conflict');
+  });
+
+  test('a source down is an error, not a miss, and nothing else is asked', async () => {
+    let asked = 0;
+    const d = { ...deps(kholop), details: async () => { asked++; return kholop; }, externalIds: async () => { throw new Error('kp timed out'); } };
+    await assert.rejects(matchTitle('movie', '1237078', d));
+    assert.equal(asked, 0);
+  });
+
+  test('a miss while kp had not looked the title up yet is partial', async () => {
+    const d = { ...deps(kholop), externalIds: async () => ({ ids: [], partial: true }) };
+    assert.deepEqual(await matchTitle('movie', '1237078', d), { imdb: null, via: null, reason: 'not-russian', year: 2023, partial: true });
+  });
+});
+
+describe('kpIds and mappingIds', () => {
+  const client = (reply: () => Response, stored: string | null | undefined, sent: any[] = []): KpClient => ({
+    url: 'http://kp:8080/',
+    fetch: (async (url: string, init: any) => { sent.push([url, JSON.parse(init.body)]); return reply(); }) as any,
+    storedKpId: () => stored,
+  });
+  const json = (body: any, status = 200) => () => new Response(JSON.stringify(body), { status });
+
+  test('kp\'s answer, with the stored kpId sent along', async () => {
+    const sent: any[] = [];
+    const got = await kpIds('movie', '1237078', client(json({ alloha: ['tt34412103', 'nm1', 5], kpu: ['tt34412103'] }), '5009001', sent));
+    assert.deepEqual(got, { ids: [{ imdb: 'tt34412103', via: 'kp' }, { imdb: 'tt34412103', via: 'kp' }], partial: false });
+    assert.deepEqual(sent, [['http://kp:8080/imdb', { type: 'movie', tmdb: 1237078, kp: 5009001 }]]);
+  });
+
+  test('a title kp has not looked up yet is partial; no kp, nothing', async () => {
+    const sent: any[] = [];
+    assert.deepEqual(await kpIds('tv', '1', client(json({ alloha: [], kpu: [] }), undefined, sent)), { ids: [], partial: true });
+    assert.deepEqual(sent[0][1], { type: 'tv', tmdb: 1 });
+    assert.deepEqual(await kpIds('tv', '1', client(json({}), null)), { ids: [], partial: false });
+    assert.deepEqual(await kpIds('tv', '1', { ...client(json({}), null), url: '' }), { ids: [], partial: false });
+  });
+
+  test('kp failing throws', async () => {
+    await assert.rejects(kpIds('tv', '1', client(json({ error: 'not found' }, 404), null)), /kp status 404/);
+    await assert.rejects(kpIds('tv', '1', client(json({ error: 'bad' }, 400), null)), (error: any) => error.status === 400);
+    await assert.rejects(kpIds('tv', '1', { ...client(json({}), null), fetch: (async () => { throw new TypeError('fetch failed'); }) as any }),
+      /kp network error/);
+  });
+
+  test('the id mappings by TMDB id and kind', () => {
+    const asked: any[] = [];
+    const lookup = ((id: string, type: string) => { asked.push([id, type]); return { imdbId: id === '1' ? 'tt0000001' : null } as any; }) as any;
+    assert.deepEqual(mappingIds('tv', '1', lookup), { ids: [{ imdb: 'tt0000001', via: 'mappings' }], partial: false });
+    assert.deepEqual(mappingIds('movie', '2', lookup), { ids: [], partial: false });
+    assert.deepEqual(asked, [['1', 'series'], ['2', 'movie']]);
+    assert.deepEqual(mappingIds('tv', '1', (() => { throw new Error('ID mappings not initialized'); }) as any), { ids: [], partial: true },
+      'mappings not loaded: the rest goes on, a miss is tried again soon');
+  });
+});
+
 describe('nextRow', () => {
   const match: Row = { k: 'tmdb:tv:1', imdb: 'tt1', via: 'match', reason: null, checked_at: NOW - 40 * DAY, expires_at: NOW - DAY, last_access: NOW - DAY };
 
@@ -184,12 +317,35 @@ describe('nextRow', () => {
     assert.equal(kept.expires_at, NOW + 30 * DAY);
     assert.equal(nextRow('tmdb:tv:1', match, { imdb: null, via: null, reason: 'conflict', year: 2026 }, NOW).imdb, null);
     assert.equal(nextRow('tmdb:tv:1', match, { imdb: 'tt2', via: 'tmdb', reason: null, year: 2026 }, NOW).imdb, 'tt2');
+    assert.equal(nextRow('tmdb:tv:1', match, { imdb: null, via: null, reason: 'disputed', year: 2026 }, NOW).imdb, null);
+    assert.equal(nextRow('tmdb:tv:1', match, { imdb: null, via: null, reason: 'not-russian', year: 2026 }, NOW).imdb, null);
+  });
+
+  test('a guess that replaces another guess is a doubt, TMDB\'s own id is not', () => {
+    const got = nextRow('tmdb:tv:1', match, { imdb: 'tt2', via: 'kp', reason: null, year: 2026 }, NOW);
+    assert.deepEqual([got.imdb, got.reason], [null, 'disputed']);
+    assert.equal(nextRow('tmdb:tv:1', { ...match, via: 'kp' }, { imdb: 'tt2', via: 'match', reason: null, year: 2026 }, NOW).imdb, null);
+    assert.equal(nextRow('tmdb:tv:1', match, { imdb: 'tt1', via: 'kp', reason: null, year: 2026 }, NOW).imdb, 'tt1', 'the same id');
+    assert.equal(nextRow('tmdb:tv:1', match, { imdb: 'tt2', via: 'tmdb', reason: null, year: 2026 }, NOW).imdb, 'tt2');
+  });
+
+  test('a partial miss is tried again within the hour', () => {
+    assert.equal(nextRow('k', undefined, { imdb: null, via: null, reason: 'not-russian', year: 2019, partial: true }, NOW).expires_at, NOW + 3_600_000);
+  });
+
+  test('an id another source gave survives a check that finds nothing', () => {
+    const kp: Row = { ...match, via: 'kp' };
+    for (const reason of ['not-russian', 'mismatch', 'no-candidate'] as const) {
+      assert.equal(nextRow('tmdb:tv:1', kp, { imdb: null, via: null, reason, year: 2026 }, NOW).imdb, 'tt1', reason);
+    }
+    assert.equal(nextRow('tmdb:tv:1', kp, { imdb: null, via: null, reason: 'conflict', year: 2026 }, NOW).imdb, null);
   });
 
   test('a new title is tried again sooner than an old one', () => {
     assert.equal(nextRow('k', undefined, { imdb: null, via: null, reason: 'no-candidate', year: 2025 }, NOW).expires_at, NOW + 3 * DAY);
     assert.equal(nextRow('k', undefined, { imdb: null, via: null, reason: 'no-candidate', year: 2019 }, NOW).expires_at, NOW + 30 * DAY);
-    assert.equal(nextRow('k', undefined, { imdb: null, via: null, reason: 'not-russian', year: 2026 }, NOW).expires_at, NOW + 30 * DAY);
+    assert.equal(nextRow('k', undefined, { imdb: null, via: null, reason: 'not-russian', year: 2026 }, NOW).expires_at, NOW + 3 * DAY,
+      'another source may give a new title an id soon, whatever its language');
   });
 });
 
@@ -201,6 +357,27 @@ describe('titleOf', () => {
     assert.equal(titleOf({ type: 'series', id: 'tt1', _tmdbId: '1' }), null);
     assert.equal(titleOf({ type: 'series', id: 'kitsu:1' }), null);
     assert.equal(titleOf({ type: 'other', id: 'tmdb:1' }), null);
+  });
+});
+
+describe('migrate', () => {
+  test('misses stored before ids of other sources are checked again, once, but not one taken off by hand', () => {
+    const Database = require('better-sqlite3');
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE imdb_match (k TEXT PRIMARY KEY, imdb TEXT, via TEXT, reason TEXT,
+      checked_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_access INTEGER NOT NULL)`);
+    const put = db.prepare('INSERT INTO imdb_match VALUES (?, ?, ?, ?, 0, ?, 0)');
+    put.run('tmdb:movie:1', null, null, 'not-russian', NOW + DAY);
+    put.run('tmdb:tv:2', 'tt2', 'match', null, NOW + DAY);
+    put.run('tmdb:tv:3', null, null, 'rejected', 4102444800000);
+    migrate(db);
+    put.run('tmdb:movie:4', null, null, 'no-candidate', NOW + DAY);
+    migrate(db);
+    assert.deepEqual(db.prepare('SELECT k, expires_at FROM imdb_match ORDER BY k').all(), [
+      { k: 'tmdb:movie:1', expires_at: 0 }, { k: 'tmdb:movie:4', expires_at: NOW + DAY },
+      { k: 'tmdb:tv:2', expires_at: NOW + DAY }, { k: 'tmdb:tv:3', expires_at: 4102444800000 }]);
+    assert.equal(db.pragma('user_version', { simple: true }), 1);
+    db.close();
   });
 });
 
@@ -240,6 +417,13 @@ describe('withImdbIds and tmdbIdForMatchedImdb', () => {
     const [meta] = await withImdbIds([{ type: 'series', id: 'tmdb:5', imdb_id: null }], {}, true, deps(own));
     assert.equal(meta.imdb_id, 'tt7777777');
     assert.equal(tmdbIdForMatchedImdb('series', 'tt7777777'), null);
+  });
+
+  test('an id Kinopoisk gave is put on the title and reroutes a meta, as a match does', async () => {
+    const d = deps(kholop, {}, [], [{ imdb: 'tt34412103', via: 'kp' }]);
+    const [meta] = await withImdbIds([{ type: 'movie', id: 'tmdb:1237078', imdb_id: null }], {}, true, d);
+    assert.equal(meta.imdb_id, 'tt34412103');
+    assert.equal(tmdbIdForMatchedImdb('movie', 'tt34412103'), 'tmdb:1237078');
   });
 
   test('an IMDb id matched to two TMDB titles of a kind goes to neither', async () => {

@@ -702,6 +702,23 @@ export async function withKpData(metas: any[]): Promise<any[]> {
   }
 }
 
+/**
+ * The kpId kp found for a title, by its key (`tmdb:movie:<id>`), as stored (imdbMatch.ts): null when kp
+ * found none or without KP_SERVICE_URL, undefined when the title was not looked up yet or the store is down.
+ */
+export function storedKpId(k: string): string | null | undefined {
+  if (!kpUrl()) return null;
+  try {
+    const s = openStore();
+    if (!s) return undefined;
+    const row = readViews(s, [k], Date.now()).get(k);
+    return row ? (row.view?.kpId ?? null) : undefined;
+  } catch (error) {
+    storeError(`No stored kpId for ${k}: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 /** A series' episodes out by Alloha as stored for its meta (releasedEpisodes.ts), or null; read after withKpData. */
 export function storedEpisodes(meta: any): KpEpisodes | null {
   const source = sourceOf(meta);

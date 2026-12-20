@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import consola from 'consola';
 import { LRUCache } from 'lru-cache';
 import { envInt } from '../utils/envNumber';
+import type { getByTmdbId } from './id-mappings';
 
 /**
  * An IMDb id for Russian TMDB titles that TMDB has none for, so that Melange can ask stream
@@ -17,6 +18,14 @@ import { envInt } from '../utils/envNumber';
  * another title (a sequel with the same cast). A wrong id is worse than none: anything in doubt
  * stays without one. Measured on 88 Russian titles of 2024-2026 without an IMDb id in TMDB
  * (melange-vps reports/imdb-match.md): 42 matched, none wrong.
+ *
+ * Titles of any language also take the IMDb id other sources give them, when they give one:
+ * Kinopoisk (the kp service's POST /imdb: Alloha's table, kpu's stored cards) and the addon's id
+ * mappings (dins, Wikidata). That id must be IMDb's title of the kind and the year (±1) by its own
+ * suggestion entry (Kinopoisk names a film for TMDB's mini-series «Меньшее зло», and a whole
+ * anthology for its later season), and TMDB must not link it to another title. Sources naming
+ * different ids, or one naming another id than the Russian match, are a doubt: no id
+ * (melange-vps reports/imdb-scraper-2026-12-20.md).
  *
  * Runs on the way out, after the caches, like the other Melange fields: tiles and metas get
  * `imdb_id`, and a meta asked for by a matched IMDb id is built from its TMDB id (meta route).
@@ -33,6 +42,8 @@ const SUGGEST_URL = 'https://v3.sg.media-imdb.com/suggestion/titles/x/';
 const CONCURRENCY = 2;
 const SUGGEST_INTERVAL_MS = 300;
 const TIMEOUT_MS = 10_000;
+// kp answers /imdb from its tables, without asking anyone.
+const KP_TIMEOUT_MS = 3000;
 const QUEUE_LIMIT = 2000;
 const RETRY_MS = 10 * 60_000;
 const IMDB_PAUSE_MS = 10 * 60_000;
@@ -43,6 +54,7 @@ const DAY = 86_400_000;
 const RECHECK_MS = 30 * DAY;
 const NEW_MISS_MS = 3 * DAY;
 const OLD_MISS_MS = 30 * DAY;
+const PARTIAL_MISS_MS = 3_600_000;
 const FORGET_MISS_AFTER_MS = 90 * DAY;
 const PURGE_EVERY_MS = 3_600_000;
 const REOPEN_AFTER_MS = 10 * 60_000;
@@ -54,8 +66,20 @@ const YEAR_SLACK = 1;
 export type Kind = 'movie' | 'tv';
 
 /** Why a title has the id it has, or none. */
-export type Via = 'tmdb' | 'match';
-export type Miss = 'not-russian' | 'no-candidate' | 'ambiguous' | 'conflict' | 'no-cast';
+export type ExternalVia = 'kp' | 'mappings';
+export type Via = 'tmdb' | 'match' | ExternalVia;
+/** 'rejected' is only ever written by hand (docs/aiometadata-fork.md): a wrong id taken off for good. */
+export type Miss = 'not-russian' | 'no-candidate' | 'ambiguous' | 'conflict' | 'no-cast' | 'disputed' | 'mismatch' | 'rejected';
+
+/**
+ * Every id stored but TMDB's own was found here: kept through a check that finds nothing, never
+ * dropped for lack of use, rerouted by the meta route, listed by melange-vps idmap (which reads
+ * the same rule: any via but 'tmdb').
+ */
+export function isGuess(via: unknown): boolean {
+  return typeof via === 'string' && via !== 'tmdb';
+}
+const GUESS_SQL = `via IS NOT NULL AND via != 'tmdb'`;
 
 export interface Outcome {
   imdb: string | null;
@@ -63,6 +87,8 @@ export interface Outcome {
   reason: Miss | null;
   /** TMDB's year of the title: how soon a miss is tried again. */
   year: number | null;
+  /** A miss while a source could not yet say all it will (kp had no kpId of the title yet): tried again soon. */
+  partial?: boolean;
 }
 
 export interface Facts {
@@ -97,6 +123,11 @@ const LATIN = /[a-z]/i;
 const QIDS: Record<Kind, Set<string>> = {
   movie: new Set(['movie', 'tvMovie', 'video', 'short']),
   tv: new Set(['tvSeries', 'tvMiniSeries']),
+};
+// An id another source gives is checked on its own entry: a concert TMDB keeps as a movie is often IMDb's TV special.
+const ENTRY_QIDS: Record<Kind, Set<string>> = {
+  movie: new Set([...QIDS.movie, 'tvSpecial']),
+  tv: QIDS.tv,
 };
 
 // IMDb romanizes Russian titles close to BGN/PCGN: Potyomkin, Tsenturiya, Khozyain Moskvy.
@@ -227,26 +258,76 @@ export function findAgrees(kind: Kind, tmdbId: string, found: any): boolean {
   return linked.length === 0 || (linked.length === 1 && linked[0] === `${kind}:${tmdbId}`);
 }
 
+/**
+ * Whether IMDb's own entry of an id (its suggestion answer to the id itself) is a title of the kind
+ * and of the year (±1). An entry with no year, or a title with none, is a doubt.
+ */
+export function entryFits(facts: Facts, imdbId: string, entries: Suggestion[]): boolean {
+  const entry = entries.find((candidate) => candidate.id === imdbId);
+  return !!entry && ENTRY_QIDS[facts.kind].has(entry.qid) && entry.year !== null && facts.year !== null
+    && Math.abs(entry.year - facts.year) <= YEAR_SLACK;
+}
+
+export interface ExternalId {
+  imdb: string;
+  via: ExternalVia;
+}
+
+/** What the other sources give a title; `partial` when one could not yet say all it will. */
+export interface ExternalIds {
+  ids: ExternalId[];
+  partial: boolean;
+}
+
 export interface Deps {
   details(kind: Kind, tmdbId: string): Promise<any>;
   find(imdbId: string): Promise<any>;
   suggest(query: string): Promise<Suggestion[]>;
+  /** The IMDb ids other sources give the title, Kinopoisk's first. Throws when a source could not be asked. */
+  externalIds(kind: Kind, tmdbId: string): Promise<ExternalIds>;
 }
 
-/** Matches one TMDB title. Throws when TMDB or IMDb could not be asked: such a title is tried again later. */
+// More ids than this from the other sources is a doubt without asking IMDb about each.
+const MAX_EXTERNAL = 3;
+
+/** Matches one TMDB title. Throws when TMDB, IMDb or another source could not be asked: such a title is tried again later. */
 export async function matchTitle(kind: Kind, tmdbId: string, deps: Deps): Promise<Outcome> {
+  // The other sources first: they answer from their own tables, and when one fails nothing else is asked.
+  const external = await deps.externalIds(kind, tmdbId);
   const facts = factsOf(kind, tmdbId, await deps.details(kind, tmdbId));
   const { year } = facts;
-  const miss = (reason: Miss): Outcome => ({ imdb: null, via: null, reason, year });
+  const miss = (reason: Miss): Outcome => ({ imdb: null, via: null, reason, year, ...(external.partial ? { partial: true } : {}) });
   if (facts.tmdbImdb) return { imdb: facts.tmdbImdb, via: 'tmdb', reason: null, year };
-  if (!facts.russian) return miss('not-russian');
-  if (facts.cast.size === 0) return miss('no-cast');
-  const candidates: Suggestion[] = [];
-  for (const query of facts.queries) candidates.push(...await deps.suggest(query));
-  const picked = pick(facts, candidates);
-  if ('reason' in picked) return miss(picked.reason);
-  if (!findAgrees(kind, tmdbId, await deps.find(picked.id))) return miss('conflict');
-  return { imdb: picked.id, via: 'match', reason: null, year };
+  const named = [...new Set(external.ids.map((id) => id.imdb))];
+  if (named.length > MAX_EXTERNAL) return miss('disputed');
+  // Only an id that is IMDb's title of the kind and year counts, against a match too: a source's
+  // wrong kind (a film for a mini-series) must not take a match away. One suggestion request an id.
+  const fitting = async (ids: string[]): Promise<string[]> => {
+    const out: string[] = [];
+    for (const id of ids) if (entryFits(facts, id, await deps.suggest(id))) out.push(id);
+    return out;
+  };
+  let reason: Miss;
+  if (!facts.russian) reason = 'not-russian';
+  else if (facts.cast.size === 0) reason = 'no-cast';
+  else {
+    const candidates: Suggestion[] = [];
+    for (const query of facts.queries) candidates.push(...await deps.suggest(query));
+    const picked = pick(facts, candidates);
+    if ('id' in picked) {
+      if (!findAgrees(kind, tmdbId, await deps.find(picked.id))) return miss('conflict');
+      if ((await fitting(named.filter((id) => id !== picked.id))).length > 0) return miss('disputed');
+      return { imdb: picked.id, via: 'match', reason: null, year };
+    }
+    reason = picked.reason;
+  }
+  if (named.length === 0) return miss(reason);
+  const fits = await fitting(named);
+  if (fits.length === 0) return miss('mismatch');
+  if (fits.length > 1) return miss('disputed');
+  const [imdb] = fits;
+  if (!findAgrees(kind, tmdbId, await deps.find(imdb))) return miss('conflict');
+  return { imdb, via: external.ids.find((id) => id.imdb === imdb)!.via, reason: null, year };
 }
 
 export interface Row {
@@ -260,17 +341,24 @@ export interface Row {
 }
 
 /**
- * The row to store after a check. A match found before survives a later check that finds nothing
- * (IMDb's suggestions shift with popularity), but not one where TMDB links its id elsewhere.
+ * The row to store after a check. An id found before survives a later check that finds nothing
+ * (IMDb's suggestions shift with popularity, kpu's cards unread for 90 days are dropped), but not one
+ * where TMDB links an id elsewhere or sources disagree, nor a Russian match of a title no longer Russian.
  */
 export function nextRow(k: string, prev: Row | undefined, outcome: Outcome, now: number): Row {
   const base = { k, checked_at: now, last_access: now };
+  // A guess that replaces another guess is a doubt: IMDb's suggestions may just have missed the match this time.
+  if (outcome.imdb && isGuess(outcome.via) && prev?.imdb && isGuess(prev.via) && outcome.imdb !== prev.imdb) {
+    return nextRow(k, prev, { imdb: null, via: null, reason: 'disputed', year: outcome.year }, now);
+  }
   if (outcome.imdb) return { ...base, imdb: outcome.imdb, via: outcome.via, reason: null, expires_at: now + RECHECK_MS };
-  if (prev?.imdb && prev.via === 'match' && outcome.reason !== 'conflict' && outcome.reason !== 'not-russian') {
+  const against = outcome.reason === 'conflict' || outcome.reason === 'disputed'
+    || (prev?.via === 'match' && outcome.reason === 'not-russian');
+  if (prev?.imdb && isGuess(prev.via) && !against) {
     return { ...prev, checked_at: now, expires_at: now + RECHECK_MS, last_access: Math.max(prev.last_access, now) };
   }
   const fresh = outcome.year === null || outcome.year >= new Date(now).getUTCFullYear() - 1;
-  const wait = outcome.reason === 'not-russian' ? OLD_MISS_MS : fresh ? NEW_MISS_MS : OLD_MISS_MS;
+  const wait = outcome.partial ? PARTIAL_MISS_MS : fresh ? NEW_MISS_MS : OLD_MISS_MS;
   return { ...base, imdb: null, via: null, reason: outcome.reason, expires_at: now + wait };
 }
 
@@ -311,6 +399,20 @@ function warn(message: string): void {
   }
 }
 
+const CHECKS_VERSION = 1;
+
+/**
+ * What a new kind of check owes the misses stored before it (PRAGMA user_version). Version 1, ids
+ * other sources give: every miss is checked again when next shown, but one taken off by hand.
+ */
+export function migrate(db: BetterSqlite3.Database): void {
+  if (Number(db.pragma('user_version', { simple: true })) >= CHECKS_VERSION) return;
+  db.transaction(() => {
+    db.prepare(`UPDATE imdb_match SET expires_at = 0 WHERE imdb IS NULL AND reason IS NOT 'rejected'`).run();
+    db.pragma(`user_version = ${CHECKS_VERSION}`);
+  })();
+}
+
 function storeFile(): string {
   return process.env.IMDB_MATCH_FILE || path.join(process.cwd(), 'addon', 'data', 'imdbmatch.sqlite');
 }
@@ -338,11 +440,12 @@ function openStore(): Store | null {
       );
       CREATE INDEX IF NOT EXISTS idx_imdb_match_imdb ON imdb_match(imdb);
     `);
+    migrate(db);
     const keys = 'SELECT value FROM json_each(?)';
     store = {
       db,
       read: db.prepare(`SELECT * FROM imdb_match WHERE k IN (${keys})`),
-      byImdb: db.prepare(`SELECT k FROM imdb_match WHERE imdb = ? AND via = 'match'`),
+      byImdb: db.prepare(`SELECT k FROM imdb_match WHERE imdb = ? AND ${GUESS_SQL}`),
       touch: db.prepare(`UPDATE imdb_match SET last_access = ? WHERE k IN (${keys})`),
       upsert: db.prepare(`
         INSERT INTO imdb_match (k, imdb, via, reason, checked_at, expires_at, last_access)
@@ -351,8 +454,9 @@ function openStore(): Store | null {
           checked_at = excluded.checked_at, expires_at = excluded.expires_at,
           last_access = MAX(imdb_match.last_access, excluded.last_access)
       `),
-      // Matches stay: a watchlist keeps the IMDb id and opens the title by it however long it is not shown.
-      purge: db.prepare(`DELETE FROM imdb_match WHERE via IS NOT 'match' AND last_access < ?`),
+      // Ids found here stay: a watchlist keeps the IMDb id and opens the title by it however long it is not shown.
+      // A miss is forgotten when no one asks for it, but not one taken off by hand.
+      purge: db.prepare(`DELETE FROM imdb_match WHERE NOT (${GUESS_SQL}) AND reason IS NOT 'rejected' AND last_access < ?`),
     };
   } catch (error) {
     try {
@@ -452,6 +556,82 @@ async function tmdbGet(endpoint: string, params: Record<string, string>, key: st
   return res.json();
 }
 
+/** Until when kp is not asked after it failed (down, stopped, an old kp.py without /imdb): no check runs meanwhile. */
+let kpPausedUntil = 0;
+
+export interface KpClient {
+  url: string;
+  fetch: typeof fetch;
+  /** kpData's kpId of a title: null when kp found none, undefined when it has not looked yet. */
+  storedKpId(k: string): string | null | undefined;
+}
+
+/**
+ * Kinopoisk's ids of a title: kp's POST /imdb, with the kpId kp found for it before. A title kpData
+ * has not looked up yet (a new title: imdbMatch runs before withKpData) is partial, and a miss of it
+ * is tried again soon. Throws when kp could not be asked.
+ */
+export async function kpIds(kind: Kind, tmdbId: string, client: KpClient): Promise<ExternalIds> {
+  if (!client.url) return { ids: [], partial: false };
+  const kp = client.storedKpId(`tmdb:${kind}:${tmdbId}`);
+  let res: Response;
+  try {
+    res = await client.fetch(`${client.url.replace(/\/+$/, '')}/imdb`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ type: kind, tmdb: Number(tmdbId), ...(kp ? { kp: Number(kp) } : {}) }),
+      signal: AbortSignal.timeout(KP_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new Error((error as Error)?.name === 'TimeoutError' ? 'kp timed out' : 'kp network error');
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw Object.assign(new Error(`kp status ${res.status}`), { status: res.status });
+  }
+  const body: any = await res.json();
+  const ids: ExternalId[] = [];
+  for (const source of ['alloha', 'kpu']) {
+    for (const imdb of Array.isArray(body?.[source]) ? body[source] : []) {
+      if (typeof imdb === 'string' && IMDB_ID.test(imdb)) ids.push({ imdb, via: 'kp' });
+    }
+  }
+  return { ids, partial: kp === undefined };
+}
+
+/**
+ * The addon's id mappings (dins, Wikidata) by TMDB id. Not loaded (yet, or a start that could not load
+ * them, which is never tried again till a restart) is partial: the Russian match goes on, a miss is tried again soon.
+ */
+export function mappingIds(kind: Kind, tmdbId: string, lookup: typeof getByTmdbId): ExternalIds {
+  let imdb: unknown;
+  try {
+    imdb = lookup(tmdbId, kind === 'tv' ? 'series' : 'movie')?.imdbId;
+  } catch (error) {
+    logger.debug(`No id mappings for tmdb:${kind}:${tmdbId}: ${(error as Error).message}`);
+    return { ids: [], partial: true };
+  }
+  return { ids: typeof imdb === 'string' && IMDB_ID.test(imdb) ? [{ imdb, via: 'mappings' }] : [], partial: false };
+}
+
+/** Every other source, Kinopoisk's first. kp failing pauses kp for every title (IMDB_PAUSE_MS), but for a 400: that is the title's own. */
+async function externalIds(kind: Kind, tmdbId: string): Promise<ExternalIds> {
+  const sources: Array<() => Promise<ExternalIds> | ExternalIds> = [
+    () => kpIds(kind, tmdbId, {
+      url: String(process.env.KP_SERVICE_URL || '').trim(),
+      fetch,
+      storedKpId: (k) => require('./kpData').storedKpId(k),
+    }).catch((error) => {
+      if (error?.status !== 400) kpPausedUntil = Date.now() + IMDB_PAUSE_MS;
+      throw error;
+    }),
+    () => mappingIds(kind, tmdbId, require('./id-mappings').getByTmdbId),
+  ];
+  const found: ExternalIds[] = [];
+  for (const source of sources) found.push(await source());
+  return { ids: found.flatMap((f) => f.ids), partial: found.some((f) => f.partial) };
+}
+
 function networkDeps(config: any): Deps {
   const { httpGet } = require('../utils/httpClient');
   // The key getTmdb.ts picks; it does not export its getApiKey.
@@ -462,6 +642,7 @@ function networkDeps(config: any): Deps {
       append_to_response: kind === 'tv' ? 'aggregate_credits,external_ids' : 'credits,external_ids',
     }, key()),
     find: (imdbId) => tmdbGet(`/find/${imdbId}`, { external_source: 'imdb_id' }, key()),
+    externalIds,
     suggest: async (query) => {
       await suggestTurn();
       try {
@@ -525,9 +706,10 @@ function queue(title: { k: string; kind: Kind; id: string }, prev: Row | undefin
 }
 
 async function check(title: { k: string; kind: Kind; id: string }, prev: Row | undefined, deps: Deps): Promise<void> {
-  // While IMDb is paused, not even TMDB is asked: the check could not finish.
-  if (Date.now() < imdbPausedUntil) {
-    failed.set(title.k, imdbPausedUntil);
+  // While IMDb or kp is paused, not even TMDB is asked: the check could not finish.
+  const pausedUntil = Math.max(imdbPausedUntil, kpPausedUntil);
+  if (Date.now() < pausedUntil) {
+    failed.set(title.k, pausedUntil);
     return;
   }
   let outcome: Outcome;
@@ -543,7 +725,7 @@ async function check(title: { k: string; kind: Kind; id: string }, prev: Row | u
     if (!s) throw new Error('store unavailable');
     const row = nextRow(title.k, prev, outcome, Date.now());
     s.upsert.run(row);
-    if (row.via === 'match' && row.imdb !== prev?.imdb) logger.info(`${title.k} is ${row.imdb}`);
+    if (isGuess(row.via) && row.imdb !== prev?.imdb) logger.info(`${title.k} is ${row.imdb} (${row.via})`);
     else if (prev?.imdb && !row.imdb) logger.info(`${title.k} is no longer ${prev.imdb}: ${outcome.reason}`);
   } catch (error) {
     failed.set(title.k, Date.now() + RETRY_MS);
@@ -572,7 +754,7 @@ async function waitFor(pending: Promise<void>[], ms: number): Promise<void> {
  */
 function soleMatch(s: Store, k: string, row: Row | undefined): string | null {
   if (!row?.imdb) return null;
-  if (row.via !== 'match') return row.imdb;
+  if (!isGuess(row.via)) return row.imdb;
   const kind = k.split(':')[1];
   const same = (s.byImdb.all(row.imdb) as Array<{ k: string }>).filter((other) => other.k.split(':')[1] === kind);
   return same.length === 1 ? row.imdb : null;
