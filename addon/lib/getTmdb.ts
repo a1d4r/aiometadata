@@ -26,6 +26,7 @@ import {
 import { LRUCache } from 'lru-cache';
 import { UserConfig } from '../types/index';
 import { topAggregateCast, AGGREGATE_CAST_VERSION, type CastCredit } from './tmdbAggregateCast';
+import { scrapesImdb } from './imdbScrape'; // Melange: IMDB_SCRAPE=0 (imdbScrape.ts)
 
 const TMDB_API_URL = 'https://api.themoviedb.org/3';
 const ACCOUNT_DETAILS_CACHE_MAX = 2000;
@@ -307,7 +308,7 @@ async function makeTmdbRequest(endpoint: string, apiKey: string, params: Record<
       }
 
       // Strategy 2: Scraper Fallback
-      if (!data.imdb_id && currentTmdbId && type && config?.tmdb?.scrapeImdb) {
+      if (!data.imdb_id && currentTmdbId && type && scrapesImdb(config)) {
           if (scrapedImdbIdCache.has(currentTmdbId)) {
               const cachedImdbId = scrapedImdbIdCache.get(currentTmdbId);
               data.imdb_id = cachedImdbId;
