@@ -75,6 +75,20 @@ test('full: a meta without a backdrop takes the light card one', async () => {
   assert.equal(b.background, 'https://image.tmdb.org/t/p/w1280/pf.jpg');
 });
 
+test('full: a title with no backdrop anywhere but Simkl goes out with the one of Simkl', async () => {
+  const { resolveArtworkForProfile } = require('./getMeta');
+  const id = require.resolve(path.join(__dirname, 'getMeta'));
+  require.cache[id]!.exports.resolveArtworkForProfile = async () => ({ poster: null, background: null, logo: null, landscapePosterUrl: null });
+  try {
+    const bg = 'https://simkl.in/fanart/11/11a7359c1d08a1b2c3_medium.jpg';
+    const row = { id: 'tmdb:7', type: 'series', name: 'Battle of Moscow', _tmdbId: '7', _artSource: 'simkl', background: bg };
+    const [a] = await titleCards({ language: 'ru-RU' }, 'u', [row], true);
+    assert.equal(a.background, bg);
+  } finally {
+    require.cache[id]!.exports.resolveArtworkForProfile = resolveArtworkForProfile;
+  }
+});
+
 test('a matched IMDb id is built from its TMDB title', async () => {
   asked.length = 0;
   const [a] = await titleCards({ language: 'ru-RU' }, 'u', [{ id: 'tt32644594', type: 'series', name: 'Mind Games', _artSource: 'simkl' }], true);

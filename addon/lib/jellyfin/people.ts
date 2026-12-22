@@ -180,8 +180,10 @@ export function metaFromTmdbRow(row: any, type: 'movie' | 'series'): any | null 
   };
 }
 
+// Melange: Simkl's own JPEG, not a WebP of it through wsrv.nl: Caddy passes no host given in a query,
+// and a Dune before firmware r25 has no WebP decoder. @images of the Caddyfile holds this very form.
 const simklImage = (path: string | null | undefined, kind: 'posters' | 'fanart', size: string): string | null =>
-  path ? `https://wsrv.nl/?url=https://simkl.in/${kind}/${path}_${size}.webp` : null;
+  path ? `https://simkl.in/${kind}/${path}_${size}.jpg` : null;
 
 /** A Simkl suggestion as the meta a catalog would hand out, opened by its MAL, TMDB or IMDb id. */
 function metaFromSimklRow(row: any): any | null {

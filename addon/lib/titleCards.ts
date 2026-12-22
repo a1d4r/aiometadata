@@ -97,9 +97,7 @@ export async function titleCards(config: any, userUUID: string, rows: any[], ful
       if (meta?.background) return meta;
       if (meta) {
         const card = await titleCard(scoped, row, kind).catch(() => null);
-        // Not Simkl's art on wsrv.nl: Caddy does not pass it.
-        const ok = (url: any) => (url && !String(url).includes('wsrv.nl') ? url : null);
-        return { ...meta, background: ok(card?.background), landscapePoster: meta.landscapePoster || ok(card?.landscapePoster) };
+        return { ...meta, background: card?.background || null, landscapePoster: meta.landscapePoster || card?.landscapePoster || null };
       }
     }
     return titleCard(scoped, row, kind).catch(() => row);

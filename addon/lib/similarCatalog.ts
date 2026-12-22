@@ -41,9 +41,9 @@ export async function similarCatalogMetas(userUUID: string, config: any, type: s
   // Melange: full metas, as a tmdb.collection row's: genres, countries, runtime, age rating.
   const built = await titleCards(config, userUUID, asked, true);
   return built
-    // Melange: a Simkl row whose card did not build goes out as Simkl gave it, an English name and
-    // art on wsrv.nl, which Caddy does not pass; often it is of a type TMDB does not have (an OVA
-    // film Simkl calls a series), so Melange opened an empty card.
+    // Melange: a Simkl row whose card did not build goes out as Simkl gave it, with an English name;
+    // often it is of a type TMDB does not have (an OVA film Simkl calls a series), so Melange opened
+    // an empty card.
     .filter((meta: any, i: number) => meta !== asked[i] || meta?._artSource !== 'simkl')
     .filter((meta: any) => meta?.id && meta.id !== source.id)
     .filter((meta: any) => !capped || passesAgeRating(meta.app_extras?.certification || meta.certification || null, meta.type || type, String(config.ageRating), unrated))
