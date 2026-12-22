@@ -883,11 +883,17 @@ async function parseMDBListItems(items: any[], type: string, language: string, c
 // Global genre mapping cache (title -> slug)
 let genreTitleToSlugMap: Map<string, string> | null = null;
 
+// Only a success is cached, and every manifest asks: with a dead key each one sent two requests.
+const GENRES_RETRY_MS = 10 * 60 * 1000;
+const genresFailed = new Map<string, number>();
+
 async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Promise<string[]> {
+  // The manifest passes the user's key as is: with only a built-in key it was empty, 401 on every manifest.
+  apiKey = resolveMdblistKey(apiKey);
+  const cacheKey = `genres-raw-${isAnime ? 'anime' : 'standard'}`;
+  const failedKey = `${cacheKey}:${apiKey}`;
+  if (Date.now() - (genresFailed.get(failedKey) ?? 0) < GENRES_RETRY_MS) return [];
   try {
-    // The manifest passes the user's key as is: with only a built-in key it was empty, 401 on every manifest.
-    apiKey = resolveMdblistKey(apiKey);
-    const cacheKey = `genres-raw-${isAnime ? 'anime' : 'standard'}`;
 
     const genresData: Array<{title: string, slug: string}> = await cacheWrapMDBListGenres(cacheKey, async () => {
       const animeParam = isAnime ? 1 : 0;
@@ -928,6 +934,7 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
 
     return genresData.map(g => g.title);
   } catch (err: any) {
+    genresFailed.set(failedKey, Date.now());
     logger.error(`Error fetching MDBList genres (anime=${isAnime}):`, err.message);
     return [];
   }
