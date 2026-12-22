@@ -4,6 +4,7 @@ import { ingestExternalLog } from '../logBuffer.js';
 import {
   POSTER_CACHE_ROUTE,
   URL_ADDRESSABLE_CLASSES,
+  getEntryExpiry,
   isBuiltinPosterCacheEnabled,
   isBypassed,
   isClassEnabled,
@@ -12,10 +13,11 @@ import {
   type ImageClass,
   type UpstreamCacheMeta,
 } from './config.js';
+import { NewBytesSpent, withinNewBytes } from './newBytes.js';
 import { applyProxyResponseHeaders, etagMatches } from './proxyResponse.js';
 import { SIZED_WIDTH, resizeToWidth, sizedKey } from './resize.js';
 import * as store from './store.js';
-import { OversizeImage, UpstreamRejected, fetchImage, openImageStream } from './upstream.js';
+import { OversizeImage, UpstreamRejected, fetchImage, openImageStream, type FetchedImage } from './upstream.js';
 
 const SERVICE = 'poster-cache';
 
@@ -213,7 +215,7 @@ async function sizedCopy(req: any, imageClass: ImageClass, cacheKey: string, url
       imageClass,
       sizedKey(cacheKey, width),
       async () => {
-        const original = await store.getOrFetch(imageClass, cacheKey, (validators) => fetchImage(url, { validators }));
+        const original = await store.getOrFetch(imageClass, cacheKey, (validators) => withinNewBytes(() => fetchImage(url, { validators })));
         const body = await readEntry(original.entry);
         const resized = await resizeToWidth(body, original.entry.contentType, width);
         return { ...resized, upstream: original.entry.upstream };
@@ -221,9 +223,16 @@ async function sizedCopy(req: any, imageClass: ImageClass, cacheKey: string, url
       { shaped: true },
     );
   } catch (error: any) {
+    if (error instanceof NewBytesSpent) throw error;
     log(2, `${imageClass} ${width}w copy failed, serving the original: ${error?.message || error}`);
     return null;
   }
+}
+
+/** A downloaded image as an entry of the cache, which it is not in. */
+function unstored(key: string, { body, contentType, upstream }: FetchedImage): store.CacheEntry {
+  const now = Date.now();
+  return { body, contentType, upstream, storedAt: now, expired: false, expiresAt: getEntryExpiry(key, now, upstream), hash: '', etag: '', size: body.length };
 }
 
 async function readEntry(entry: store.CacheEntry): Promise<Buffer> {
@@ -277,7 +286,7 @@ export function posterCacheHandler() {
       let status: string;
       try {
         const result = (await sizedCopy(req, imageClass, cacheKey, url)) ?? await store.getOrFetch(imageClass, cacheKey, (validators) =>
-          fetchImage(url, { validators }));
+          withinNewBytes(() => fetchImage(url, { validators })));
         entry = result.entry;
         status = result.status;
       } catch (error: any) {
@@ -290,7 +299,9 @@ export function posterCacheHandler() {
           }
           return;
         }
-        throw error;
+        if (!(error instanceof NewBytesSpent)) throw error;
+        entry = unstored(cacheKey, error.image);
+        status = 'MISS';
       }
 
       res.setHeader('X-Cache-Status', status);
