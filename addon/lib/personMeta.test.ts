@@ -217,7 +217,7 @@ describe('the first paragraph of Wikipedia', () => {
     delete process.env.SUGGEST_URL;
   });
 
-  test('goes before the Russian text of TMDB, which stays whole', async () => {
+  test('goes before the Russian text of TMDB', async () => {
     answer(() => text('Мэттью Перри — актёр.'));
     const meta = await personMeta(RU, 'tmdb:14408');
     assert.equal(meta.description, 'Мэттью Перри — актёр.\n\nРос в Оттаве.\n\nГлавные награды:\nНет');
@@ -261,6 +261,33 @@ describe('the first paragraph of Wikipedia', () => {
       assert.equal((await personMeta(RU, 'tmdb:14408')).description, 'Текст.');
     }
     assert.deepEqual(asked, []);
+  });
+
+  test('TMDB’s text loses the sentences it begins with that repeat the paragraph, and nothing else', () => {
+    const { withoutRepeat } = require('./personBio');
+    const wiki = 'Владимир Валентинович Меньшов — советский и российский актёр театра, кино и телевидения, кинорежиссёр, сценарист, педагог; народный артист РСФСР (1989), лауреат премии «Оскар» (1981).';
+    for (const [text, left] of [
+      ['Владимир Валентинович Меньшов - советский и российский актёр театра, кинорежиссёр. Родился в Баку. Народный артист РСФСР (1989).', 'Родился в Баку. Народный артист РСФСР (1989).'],
+      ['💥Владимир Меньшов. Родился в Баку.', 'Родился в Баку.'],
+      ['Меньшов Владимир Валентинович\n\nРодился в Баку.', 'Родился в Баку.'],
+      ['Влади\u0301мир Меньшов (17 сентября 1939, Баку — 5 июля 2021) — Cоветский актер. Народный артист РСФСР (1.02.1989).', ''],
+      // News of any kind keeps the sentence and all after it.
+      ['Владимир Меньшов - заслуженный артист РСФСР (1989). Народный артист РСФСР.', null],
+      ['Народный артист РСФСР (1984). Родился в Баку.', null],
+      ['Владимир Меньшов (настоящее имя Иван Петров) — российский актёр.', null],
+      ['Владимир Меньшов (узб. Vladimir Menshov) — актёр.', null],
+      ['Владимир Валентинович Меньшов — советский и российский актёр театра, кинорежиссёр, продюсер.', null],
+      ['Владимир Меньшов (Петров; род. 1 мая 1940, Омск) — актёр.', null],
+      ['Владимир Меньшов\r\n\r\nРодился в Баку.', 'Родился в Баку.'],
+      ['Родился\u2028в Баку\rи жил там', 'Родился\nв Баку\nи жил там'],
+      ['Владимир Меньшов\n(Иван Петров)\n\nРодился в Баку.', null],
+      ['Народный артист:\nРСФСР', null],
+      ['Родился в Баку. Владимир Меньшов — актёр.', null],
+      ['', ''],
+    ]) assert.equal(withoutRepeat(text, wiki), left ?? text, text!);
+    const started = Date.now();
+    for (const long of ['Имя Имя. '.repeat(20000), 'Имя' + ' '.repeat(1e5) + 'x', 'Имя (1900' + ' '.repeat(1e5) + 'я)', '(12 '.repeat(30000)]) withoutRepeat(long, 'Имя — актёр.');
+    assert.ok(Date.now() - started < 1000);
   });
 
   test('the cached person keeps the id', () => {
