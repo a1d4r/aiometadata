@@ -57,6 +57,8 @@ export async function personMeta(config: any, id: string): Promise<any | null> {
   const person = await personById(config, match[1], Number(match[2]));
   if (!person) return null;
 
+  const { wikipediaParagraph, biography } = require('./personBio');
+  const paragraph = wikipediaParagraph(config, person);
   const credits = await rankedCredits(config, person);
   const { creditCards } = require('./titleCards');
   const { withImdbRatingOnly } = require('./imdbRatingOnly');
@@ -66,8 +68,7 @@ export async function personMeta(config: any, id: string): Promise<any | null> {
     id,
     type: 'person',
     name: person.name,
-    description: person.biography || undefined,
-    descriptionLang: person.biography ? person.biographyLang : undefined,
+    ...biography(person, await paragraph()),
     knownFor: person.knownFor || undefined,
     poster: person.photo || undefined,
     birthday: day(person.birthday),

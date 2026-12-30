@@ -4,7 +4,7 @@
  *   TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","target":"es2022","esModuleInterop":true,"ignoreDeprecations":"6.0"}' \
  *   node --require ts-node/register --test addon/lib/personMeta.test.ts
  */
-import { beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 
@@ -37,7 +37,7 @@ stub('imdbRatings', {  // read through imdbRatingOnly
 });
 
 const { personMeta, rankTmdbCredits, personCatalogMetas } = require('./personMeta');
-const { normalizeTmdbPersonCreditsForCache } = require('./tmdbCacheNormalizers');
+const { normalizeTmdbPersonCreditsForCache, normalizeTmdbPersonForCache } = require('./tmdbCacheNormalizers');
 
 const RU = { language: 'ru-RU' };
 const person = (biography: string) => ({ id: 14408, name: 'Мэттью Перри', biography, known_for_department: 'Acting' });
@@ -196,4 +196,74 @@ test('the person catalog takes tmdb:<id> of a movie or series only', async () =>
   assert.equal(await personCatalogMetas('u', RU, 'anime', 'tmdb:14408', 0), null);
   tmdb.person = {};
   assert.equal(await personCatalogMetas('u', RU, 'movie', 'tmdb:14408', 0), null);
+});
+
+describe('the first paragraph of Wikipedia', () => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  const answer = (reply: (signal: AbortSignal) => any) => {
+    globalThis.fetch = (async (url: string, options: any) => { asked.push(url); return reply(options.signal); }) as any;
+  };
+  const text = (value: any) => new Response(JSON.stringify({ text: value }));
+  const withId = (biography: string) => ({ ...person(biography), external_ids: { wikidata_id: 'Q1' } });
+
+  beforeEach(() => {
+    asked.length = 0;
+    process.env.SUGGEST_URL = 'http://suggest:8080/';
+    tmdb.person['ru-RU'] = withId('Рос в Оттаве.\n\nГлавные награды:\nНет');
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.SUGGEST_URL;
+  });
+
+  test('goes before the Russian text of TMDB, which stays whole', async () => {
+    answer(() => text('Мэттью Перри — актёр.'));
+    const meta = await personMeta(RU, 'tmdb:14408');
+    assert.equal(meta.description, 'Мэттью Перри — актёр.\n\nРос в Оттаве.\n\nГлавные награды:\nНет');
+    assert.deepEqual(asked, ['http://suggest:8080/wikipedia/Q1.json']);
+  });
+
+  test('stands alone in place of the English text, and is not marked English', async () => {
+    tmdb.person['ru-RU'] = withId('');
+    tmdb.person['en-US'] = person('A Canadian actor.');
+    answer(() => text('Мэттью Перри — актёр.'));
+    const meta = await personMeta(RU, 'tmdb:14408');
+    assert.deepEqual([meta.description, meta.descriptionLang], ['Мэттью Перри — актёр.', undefined]);
+  });
+
+  test('no article, a failure or an answer that is late leaves the page as it was', async () => {
+    tmdb.person['ru-RU'] = withId('');
+    tmdb.person['en-US'] = person('A Canadian actor.');
+    for (const reply of [
+      () => text(''), () => text(null), () => new Response('<html>'), () => new Response('{}', { status: 503 }),
+      () => { throw new Error('refused'); },
+      (signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+    ]) {
+      answer(reply);
+      const started = Date.now();
+      const meta = await personMeta(RU, 'tmdb:14408');
+      assert.deepEqual([meta.description, meta.descriptionLang], ['A Canadian actor.', 'en']);
+      assert.ok(Date.now() - started < 1500);
+    }
+    assert.equal(asked.length, 6);
+  });
+
+  test('is not asked without an id of Wikidata, for another language or with no service', async () => {
+    answer(() => text('x'));
+    tmdb.person['en-US'] = withId('An actor.');
+    await personMeta({ language: 'en-US' }, 'tmdb:14408');
+    process.env.SUGGEST_URL = '';
+    await personMeta(RU, 'tmdb:14408');
+    process.env.SUGGEST_URL = 'http://suggest:8080';
+    for (const id of [null, '../metrics', 'Q0']) {
+      tmdb.person['ru-RU'] = { ...person('Текст.'), external_ids: { wikidata_id: id } };
+      assert.equal((await personMeta(RU, 'tmdb:14408')).description, 'Текст.');
+    }
+    assert.deepEqual(asked, []);
+  });
+
+  test('the cached person keeps the id', () => {
+    assert.deepEqual(normalizeTmdbPersonForCache(withId('')).external_ids, { wikidata_id: 'Q1' });
+  });
 });

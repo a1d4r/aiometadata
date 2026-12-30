@@ -269,7 +269,7 @@ export function normalizeTmdbRecommendationsForCache(page: any) {
 }
 
 const PERSON_RESULT_KEYS = ['id', 'name', 'profile_path', 'popularity', 'known_for_department'];
-const PERSON_KEYS = ['id', 'imdb_id', 'name', 'profile_path', 'biography', 'birthday', 'deathday', 'place_of_birth', 'popularity', 'known_for_department'];
+const PERSON_KEYS = ['id', 'imdb_id', 'name', 'profile_path', 'biography', 'birthday', 'deathday', 'place_of_birth', 'popularity', 'known_for_department', 'external_ids'];
 const CREDIT_KEYS = [...RECOMMENDATION_KEYS, 'character', 'job', 'department', 'vote_count', 'popularity', 'episode_count'];
 
 export function normalizeTmdbPersonSearchForCache(page: any) {

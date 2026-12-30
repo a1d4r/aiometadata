@@ -15,6 +15,7 @@ export interface Person {
   deathday: string | null;
   birthplace: string | null;
   imdbId?: string | null;
+  wikidataId?: string | null;
   /** The Jellyfin person type of what TMDB says they are known for. */
   knownFor: string | null;
   /** Set when the biography is in another language than asked for: TMDB had none in it. */
@@ -38,7 +39,7 @@ async function tmdbPerson(config: any, id: number, fallback: any = null): Promis
   const language = config?.language || 'en-US';
   let details: any = null;
   try {
-    details = await moviedb.personInfo({ id, language }, config);
+    details = await moviedb.personInfo({ id, language, append_to_response: 'external_ids' }, config);
   } catch (error: any) {
     logger.debug(`Person details unavailable for ${id}: ${error?.message || error}`);
   }
@@ -64,6 +65,7 @@ async function tmdbPerson(config: any, id: number, fallback: any = null): Promis
     deathday: details?.deathday || null,
     birthplace: details?.place_of_birth || null,
     imdbId: details?.imdb_id || null,
+    wikidataId: details?.external_ids?.wikidata_id || null,
     knownFor: KNOWN_FOR[details?.known_for_department || fallback?.known_for_department] ?? null,
   };
 }
