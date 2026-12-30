@@ -29,8 +29,8 @@ import { envInt } from '../../utils/envNumber.js';
 
 const logger = consola.withTag('PosterCard');
 
-const TMDB = 'https://image.tmdb.org/t/p/';
-const FILE = '[A-Za-z0-9]{10,40}';
+export const TMDB = 'https://image.tmdb.org/t/p/';
+export const FILE = '[A-Za-z0-9]{10,40}';
 // Kept with @card of server/Caddyfile in the server repository, which lets only these paths
 // through; a new version of the path goes here and in Caddy.
 const CARD_PATH = new RegExp(`^/card/v1/(?:n/(${FILE})\\.(?:png|svg)/)?(${FILE}\\.jpg)$`);
@@ -41,11 +41,11 @@ const CARD_PATH = new RegExp(`^/card/v1/(?:n/(${FILE})\\.(?:png|svg)/)?(${FILE}\
 // LOGO_MAX_H, LOGO_SIZE_W): Melange no longer draws it. What Melange keeps in step with it
 // (the text at x 130, the logo bottom at 256, the mask cat2_mask.png): a change on either
 // side follows the versioning rule at the top.
-const SCREEN_W = 1920;
-const SCREEN_H = 1080;
-const FANART_X = 640;
-const FANART_W = 1280;
-const FANART_H = 720;
+export const SCREEN_W = 1920;
+export const SCREEN_H = 1080;
+export const FANART_X = 640;
+export const FANART_W = 1280;
+export const FANART_H = 720;
 const LOGO_X = 130;
 const LOGO_BOTTOM = 256;
 const LOGO_AREA = 90000;
@@ -53,9 +53,11 @@ const LOGO_MAX_W = 780;
 const LOGO_MAX_H = 200;
 /** The TMDB size of a logo; `original` when it is shown wider. */
 const LOGO_SIZE_W = 500;
-const JPEG_QUALITY = 92;
+// Baseline: whether the shell decodes progressive JPEG is not known. Colour at full
+// resolution: at 4:2:0 the thin coloured strokes of a logo go dull and smeared.
+export const JPEG = { quality: 92, progressive: false, chromaSubsampling: '4:4:4' };
 // A cut-off source would still decode, its missing part grey, and the shell would keep that card.
-const SOURCE_FAIL_ON = 'truncated';
+export const SOURCE_FAIL_ON = 'truncated';
 
 // One card at a time, so cards take at most one of the image slots that w185/w342 share.
 const CARD_QUEUE = 8;
@@ -98,8 +100,15 @@ export function logoBox(w: number, h: number): { left: number; top: number; widt
   return { left: LOGO_X, top: LOGO_BOTTOM - height, width, height };
 }
 
+export async function bodyOf(entry: store.CacheEntry): Promise<Buffer> {
+  if (entry.body) return entry.body;
+  const chunks: Buffer[] = [];
+  for await (const chunk of entry.openStream!()) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
 /** A source image through the poster cache, so the copies Melange already asks for are shared. */
-async function source(imageClass: ImageClass, url: string): Promise<Buffer> {
+export async function source(imageClass: ImageClass, url: string): Promise<Buffer> {
   try {
     if (!isClassEnabled(imageClass) || isBypassed(url)) {
       const outcome = await fetchImage(url);
@@ -107,10 +116,7 @@ async function source(imageClass: ImageClass, url: string): Promise<Buffer> {
       return outcome.body;
     }
     const { entry } = await store.getOrFetch(imageClass, url, (validators) => fetchImage(url, { validators }));
-    if (entry.body) return entry.body;
-    const chunks: Buffer[] = [];
-    for await (const chunk of entry.openStream!()) chunks.push(chunk as Buffer);
-    return Buffer.concat(chunks);
+    return await bodyOf(entry);
   } catch (error: any) {
     if (error instanceof OversizeImage) {
       (error.stream as any).destroy?.();
@@ -126,7 +132,7 @@ async function source(imageClass: ImageClass, url: string): Promise<Buffer> {
  * to straight alpha; read as raw.premultiplied it is divided by the alpha once more, and a
  * soft edge goes bright.
  */
-function rawOf(info: { width: number; height: number; channels: number }) {
+export function rawOf(info: { width: number; height: number; channels: number }) {
   return { width: info.width, height: info.height, channels: info.channels };
 }
 
@@ -147,10 +153,8 @@ export async function composeCard(fanart: Buffer, logo: Buffer | null): Promise<
       .resize(box.width, box.height, { fit: 'fill', kernel: 'lanczos3' }).raw().toBuffer({ resolveWithObject: true });
     layers.push({ input: mark.data, raw: rawOf(mark.info), left: box.left, top: box.top });
   }
-  // Baseline: whether the shell decodes progressive JPEG is not known. Colour at full
-  // resolution: at 4:2:0 the thin coloured strokes of a logo go dull and smeared.
   return sharp({ create: { width: SCREEN_W, height: SCREEN_H, channels: 3, background: '#000000' } })
-    .composite(layers).jpeg({ quality: JPEG_QUALITY, progressive: false, chromaSubsampling: '4:4:4' }).toBuffer();
+    .composite(layers).jpeg(JPEG).toBuffer();
 }
 
 async function sourceLogo(file: string): Promise<Buffer> {
@@ -261,13 +265,7 @@ async function cardBytes(r: CardRequest): Promise<{ body: Buffer; etag: string; 
     if (await store.get('processed', key)) return { notModified: true as const };
     return { body: await buildCard(r), contentType: 'image/jpeg' };
   });
-  let body = entry.body;
-  if (!body) {
-    const chunks: Buffer[] = [];
-    for await (const chunk of entry.openStream!()) chunks.push(chunk as Buffer);
-    body = Buffer.concat(chunks);
-  }
-  return { body, etag: entry.etag, status };
+  return { body: await bodyOf(entry), etag: entry.etag, status };
 }
 
 const failures = new Map<string, { until: number; status: number }>();
@@ -292,14 +290,28 @@ function recentFailure(key: string): number | null {
 }
 
 /** 404: a source is gone from TMDB (a stale tile); anything else may pass. */
-function failureStatus(error: any): number {
+export function failureStatus(error: any): number {
   const status = error instanceof UpstreamRejected ? error.status : error?.response?.status;
   return status === 404 || status === 410 ? 404 : 503;
 }
 
-function fail(res: any, status: number, message: string): void {
+export function fail(res: any, status: number, message: string): void {
   res.setHeader('Cache-Control', 'no-store');
   res.status(status).json({ error: message });
+}
+
+/** A picture its path names for good. */
+export function sendPicture(req: any, res: any, body: Buffer, etag: string, status: string): void {
+  res.setHeader('X-Cache-Status', status);
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('ETag', `"${etag}"`);
+  if (etagMatches(req.headers['if-none-match'], `"${etag}"`)) {
+    res.status(304).end();
+    return;
+  }
+  res.setHeader('Content-Length', String(body.length));
+  res.status(200).end(req.method === 'HEAD' ? undefined : body);
 }
 
 export function posterCardHandler() {
@@ -319,16 +331,7 @@ export function posterCardHandler() {
 
     try {
       const { body, etag, status } = await cardBytes(r);
-      res.setHeader('X-Cache-Status', status);
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.setHeader('ETag', `"${etag}"`);
-      if (etagMatches(req.headers['if-none-match'], `"${etag}"`)) {
-        res.status(304).end();
-        return;
-      }
-      res.setHeader('Content-Length', String(body.length));
-      res.status(200).end(req.method === 'HEAD' ? undefined : body);
+      sendPicture(req, res, body, etag, status);
     } catch (error: any) {
       const status = failureStatus(error);
       remember(key, status);
