@@ -27,6 +27,7 @@ import { LRUCache } from 'lru-cache';
 import { UserConfig } from '../types/index';
 import { topAggregateCast, AGGREGATE_CAST_VERSION, type CastCredit } from './tmdbAggregateCast';
 import { scrapesImdb } from './imdbScrape'; // Melange: IMDB_SCRAPE=0 (imdbScrape.ts)
+import { findAgrees } from './imdbMatch'; // Melange: a guessed IMDb id TMDB links to another title is not taken
 
 const TMDB_API_URL = 'https://api.themoviedb.org/3';
 const ACCOUNT_DETAILS_CACHE_MAX = 2000;
@@ -175,6 +176,22 @@ function isLikelyImdbTitleMatch(candidateName: string | undefined, candidateYear
   return false;
 }
 
+/**
+ * Melange: whether an IMDb id guessed by a title and a year may go to this TMDB title: TMDB must not link it to
+ * another one ("The Таймашин" of 2012 passed the title check as "The Avengers", and its card answered for the
+ * Avengers' id). A TMDB that cannot be asked is a no: a wrong id is worse than none.
+ */
+async function guessedImdbIdIsFree(imdbId: string, type: string, tmdbId: string, apiKey: string, config: UserConfig): Promise<boolean> {
+  try {
+    const found = await makeTmdbRequest(`/find/${imdbId}`, apiKey, { external_source: 'imdb_id' }, 'GET', null, config);
+    if (findAgrees(type === 'series' ? 'tv' : 'movie', tmdbId, found)) return true;
+    consola.warn(`[TMDB] Rejected nameToImdb match for ${type} ${tmdbId}: TMDB links ${imdbId} to another title`);
+  } catch (error: any) {
+    consola.warn(`[TMDB] Left ${type} ${tmdbId} without nameToImdb's ${imdbId}: could not ask TMDB whose it is (${error?.message || error})`);
+  }
+  return false;
+}
+
 async function makeTmdbRequest(endpoint: string, apiKey: string, params: Record<string, any> = {}, method = 'GET', body: any = null, config: UserConfig = {} as UserConfig): Promise<any> {
   if (!apiKey) throw new Error("TMDB API key is required.");
   
@@ -294,7 +311,9 @@ async function makeTmdbRequest(endpoint: string, apiKey: string, params: Record<
                   candidateYear = candidateMeta?.year || candidateMeta?.releaseInfo;
               }
               verified = isLikelyImdbTitleMatch(candidateName, candidateYear, acceptableTitles, data.release_date);
-              if (verified) {
+              if (verified && !(await guessedImdbIdIsFree(imdbSearchResult, type, currentTmdbId, apiKey, config))) {
+                  verified = false;
+              } else if (verified) {
                   data.imdb_id = imdbSearchResult;
                   if (!data.external_ids) data.external_ids = {};
                   data.external_ids.imdb_id = imdbSearchResult;
