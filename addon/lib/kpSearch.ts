@@ -290,7 +290,9 @@ async function hydrateFromTmdb(tt: string, ctx: TailContext): Promise<Hydrated> 
   const theirs = ctx.type === 'movie' ? found.tv_results : found.movie_results;
   if (!Number.isInteger(mine[0]?.id)) return { known: mine.length > 0 || theirs.length > 0, meta: null };
   const { getSearch } = require('./getSearch');
-  const metas = (await getSearch(ctx.cleanId, ctx.type, ctx.language, { search: `tmdb:${mine[0].id}` }, ctx.config)).metas || [];
+  // The title itself, which the meta of the tt is built from, not TMDB's empty duplicate that has the tt (imdbMatch.ts).
+  const id = require('./imdbMatch').tmdbIdForMatchedImdb(ctx.type, tt) ?? `tmdb:${mine[0].id}`;
+  const metas = (await getSearch(ctx.cleanId, ctx.type, ctx.language, { search: id }, ctx.config)).metas || [];
   return { known: true, meta: metas[0] ?? null };
 }
 

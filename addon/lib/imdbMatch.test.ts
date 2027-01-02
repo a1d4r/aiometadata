@@ -63,6 +63,7 @@ const ANSWERS: Record<string, any> = {
     sg('tt33440439', 'Odna doma. Velikolepnaya pyatyorka', 'movie', 2024, 'Vitaliya Kornienko, Anastasiya Panina'),
     sg('tt37931876', 'Ne odna doma 3. Vypusknoy', 'movie', 2026, 'Arman Davtyan, Grigoriy Dudnik'),
   ] },
+  tt31811424: { d: [sg('tt31811424', 'Tochka nol', 'tvSeries', 2024, 'Marina Aleksandrova, Konstantin Beloshapka')] },
   'tochka nol': { d: [sg('tt31811424', 'Tochka nol', 'tvSeries', 2024, 'Marina Aleksandrova, Konstantin Beloshapka')] },
   gornolyzhka: { d: [sg('tt38493359', 'Gornolyzhka', 'tvSeries', undefined, 'Oleg Taktarov, Polina Maksimova')] },
   // IMDb's entries of ids other sources give (reports/imdb-scraper-2026-12-20.md).
@@ -164,6 +165,38 @@ describe('matchTitle', () => {
     const same = { tt31811424: { movie_results: [], tv_results: [{ id: 250838 }] } };
     assert.equal((await matchTitle('tv', '250838', deps(details, same))).imdb, 'tt31811424');
     assert.equal(findAgrees('movie', '250838', same.tt31811424), false);
+  });
+
+  test('an IMDb id TMDB has on an empty duplicate of the title is the title\'s', async () => {
+    const title = (date = '2024-04-04', ...names: string[]) => ({
+      original_name: 'Точка ноль', name: 'Point Zero', original_language: 'ru', origin_country: ['RU'],
+      first_air_date: date, aggregate_credits: cast(...names),
+    });
+    const match = async (ours: any, linked: Record<string, any>, others: ExternalId[] = []) => {
+      const found = { tt31811424: {
+        movie_results: Object.keys(linked).filter((k) => k.startsWith('movie:')).map((k) => ({ id: Number(k.slice(6)) })),
+        tv_results: Object.keys(linked).filter((k) => k.startsWith('tv:')).map((k) => ({ id: Number(k.slice(3)) })),
+      } };
+      const d = deps(ours, found, [], others);
+      return matchTitle('tv', '250838', { ...d, details: async (kind, id) => (id === '250838' ? ours : linked[`${kind}:${id}`]) });
+    };
+    const ours = title('2024-04-04', 'Марина Александрова');
+    const empty = { name: 'Tochka nol', aggregate_credits: { cast: [] } };
+    assert.deepEqual(await match(ours, { 'tv:260667': empty }), { imdb: 'tt31811424', via: 'duplicate', reason: null, year: 2024 });
+    assert.equal((await match(ours, { 'tv:260667': null })).via, 'duplicate', 'TMDB has removed the duplicate');
+    assert.equal((await match(ours, { 'movie:1': { credits: { cast: [] } } })).via, 'duplicate', 'of the other kind');
+    // An entry with a cast is a title of its own, and one is enough; a name personKey cannot read counts.
+    assert.equal((await match(ours, { 'tv:260667': empty, 'movie:1': { credits: cast('Cher') } })).reason, 'conflict');
+    // Another source's id, a title not Russian: the same.
+    const foreign = (details: any) => ({ ...details, original_language: 'it', origin_country: ['IT'] });
+    const kp: ExternalId[] = [{ imdb: 'tt31811424', via: 'kp' }];
+    assert.equal((await match(foreign(ours), { 'tv:260667': empty }, kp)).via, 'duplicate');
+    // A year off (a sequel), another number in the title, or no actor in common: the link stands.
+    assert.equal((await match(foreign(title('2025-01-01', 'Марина Александрова')), { 'tv:260667': empty }, kp)).reason, 'conflict');
+    assert.equal((await match(title('2025-01-01', 'Марина Александрова'), { 'tv:260667': empty })).reason, 'conflict');
+    const numbered = { ...ours, original_name: 'Точка ноль 2', name: 'Point Zero 2' };
+    assert.equal((await match(foreign(numbered), { 'tv:260667': empty }, kp)).reason, 'conflict');
+    assert.equal((await match(foreign(title('2024-04-04', 'Some One')), { 'tv:260667': empty }, kp)).reason, 'conflict');
   });
 
   test('a series not out on IMDb needs both its actors', async () => {
@@ -435,10 +468,16 @@ describe('migrate', () => {
     assert.deepEqual(db.prepare('SELECT k, expires_at FROM imdb_match ORDER BY k').all(), [
       { k: 'tmdb:movie:1', expires_at: 0 }, { k: 'tmdb:movie:4', expires_at: NOW + DAY },
       { k: 'tmdb:tv:2', expires_at: NOW + DAY }, { k: 'tmdb:tv:3', expires_at: 4102444800000 }]);
-    assert.equal(db.pragma('user_version', { simple: true }), 2);
+    assert.equal(db.pragma('user_version', { simple: true }), 3);
     db.pragma('user_version = 1');
     migrate(db);
-    assert.equal(db.prepare("SELECT expires_at FROM imdb_match WHERE k = 'tmdb:movie:4'").get().expires_at, 0, 'version 1 to 2: the datasets');
+    const expires = (k: string) => db.prepare('SELECT expires_at FROM imdb_match WHERE k = ?').get(k).expires_at;
+    assert.equal(expires('tmdb:movie:4'), 0, 'version 1 to 2: the datasets');
+    db.prepare(`UPDATE imdb_match SET expires_at = ? WHERE k = 'tmdb:movie:4'`).run(NOW + DAY);
+    put.run('tmdb:tv:5', null, null, 'conflict', NOW + DAY);
+    db.pragma('user_version = 2');
+    migrate(db);
+    assert.deepEqual([expires('tmdb:movie:4'), expires('tmdb:tv:5')], [NOW + DAY, 0], 'version 2 to 3: the conflicts alone');
     db.close();
   });
 });

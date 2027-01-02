@@ -29,6 +29,11 @@ import type { getByTmdbId } from './id-mappings';
  * different ids, or one naming another id than the Russian match, are a doubt: no id
  * (melange-vps reports/imdb-scraper-2026-12-20.md).
  *
+ * TMDB itself often has a title twice, the IMDb id on the empty entry («Точка ноль» tv/250838, ten
+ * episodes; «Tochka nol» tv/260667, one episode and no cast, with the id). Such a link is not against the
+ * title (linkedToEmpty): it takes the id, `via` 'duplicate', and a meta asked for by the id is its own.
+ * Of 86 titles refused for a link 24 were such, none wrong (melange-vps reports/wrong-imdb-id-2027-01-02).
+ *
  * Runs on the way out, after the caches, like the other Melange fields: tiles and metas get
  * `imdb_id`, and a meta asked for by a matched IMDb id is built from its TMDB id (meta route).
  * Matches live in their own SQLite file and are never dropped for lack of use: a watchlist or a
@@ -72,7 +77,8 @@ export type Kind = 'movie' | 'tv';
 
 /** Why a title has the id it has, or none. */
 export type ExternalVia = 'kp' | 'mappings' | 'datasets';
-export type Via = 'tmdb' | 'match' | ExternalVia;
+/** 'duplicate': an id any of the sources gave that TMDB has on an empty entry; melange-vps idmap puts it over Wikidata's pair. */
+export type Via = 'tmdb' | 'match' | 'duplicate' | ExternalVia;
 /** 'rejected' is only ever written by hand (docs/aiometadata-fork.md): a wrong id taken off for good. */
 export type Miss = 'not-russian' | 'no-candidate' | 'ambiguous' | 'conflict' | 'no-cast' | 'disputed' | 'mismatch' | 'rejected';
 
@@ -173,6 +179,11 @@ function yearOf(date: unknown): number | null {
   return Number.isFinite(year) && year > 1800 ? year : null;
 }
 
+function castOf(kind: Kind, details: any): any[] {
+  const credits = kind === 'tv' ? (details?.aggregate_credits ?? details?.credits) : details?.credits;
+  return Array.isArray(credits?.cast) ? credits.cast : [];
+}
+
 /** What matching needs from one TMDB details answer in English with credits and external ids appended. */
 export function factsOf(kind: Kind, tmdbId: string, details: any): Facts {
   const tmdbImdb = String(details?.external_ids?.imdb_id ?? details?.imdb_id ?? '');
@@ -189,9 +200,8 @@ export function factsOf(kind: Kind, tmdbId: string, details: any): Facts {
       .slice(0, MAX_QUERY).join('').trim();
     if (query && LATIN.test(query) && !queries.includes(query)) queries.push(query);
   }
-  const credits = kind === 'tv' ? (details?.aggregate_credits ?? details?.credits) : details?.credits;
   const cast = new Set<string>();
-  for (const person of (Array.isArray(credits?.cast) ? credits.cast : []).slice(0, CAST_LIMIT)) {
+  for (const person of castOf(kind, details).slice(0, CAST_LIMIT)) {
     for (const name of [person?.name, person?.original_name]) {
       const key = personKey(name);
       if (key) cast.add(key);
@@ -255,13 +265,16 @@ export function pick(facts: Facts, candidates: Suggestion[]): { id: string } | {
   return { reason: fits.length > 1 ? 'ambiguous' : 'no-candidate' };
 }
 
+/** The TMDB titles an IMDb id is linked to, by a /find answer. */
+function linkedTitles(found: any): Array<{ kind: Kind; id: string }> {
+  const of = (kind: Kind, results: any) => (Array.isArray(results) ? results.map((r: any) => ({ kind, id: String(r?.id) })) : []);
+  return [...of('movie', found?.movie_results), ...of('tv', found?.tv_results)];
+}
+
 /** Whether TMDB leaves an IMDb id free for this title: linked to nothing, or to this very title. */
 export function findAgrees(kind: Kind, tmdbId: string, found: any): boolean {
-  const linked = [
-    ...(Array.isArray(found?.movie_results) ? found.movie_results.map((r: any) => `movie:${r?.id}`) : []),
-    ...(Array.isArray(found?.tv_results) ? found.tv_results.map((r: any) => `tv:${r?.id}`) : []),
-  ];
-  return linked.length === 0 || (linked.length === 1 && linked[0] === `${kind}:${tmdbId}`);
+  const linked = linkedTitles(found);
+  return linked.length === 0 || (linked.length === 1 && linked[0].kind === kind && linked[0].id === tmdbId);
 }
 
 /**
@@ -272,6 +285,23 @@ export function entryFits(facts: Facts, imdbId: string, entries: Suggestion[]): 
   const entry = entries.find((candidate) => candidate.id === imdbId);
   return !!entry && ENTRY_QIDS[facts.kind].has(entry.qid) && entry.year !== null && facts.year !== null
     && Math.abs(entry.year - facts.year) <= YEAR_SLACK;
+}
+
+/**
+ * Whether TMDB links an IMDb id to entries without a cast alone, while IMDb's own entry of the id is this
+ * title: the kind, the very year (a sequel a year later has the same cast), the numbers in the title (a film
+ * in two parts has one cast too) and an actor in common.
+ */
+async function linkedToEmpty(facts: Facts, imdbId: string, found: any, deps: Deps): Promise<boolean> {
+  const entries = await deps.suggest(imdbId);
+  const entry = entries.find((candidate) => candidate.id === imdbId);
+  if (!entry || !entryFits(facts, imdbId, entries) || entry.year !== facts.year
+    || !facts.titles.some((title) => numbersOf(title) === numbersOf(entry.title)) || castHits(facts, entry) === 0) return false;
+  for (const { kind, id } of linkedTitles(found)) {
+    if (kind === facts.kind && id === facts.tmdbId) continue;
+    if (castOf(kind, await deps.details(kind, id)).length > 0) return false;
+  }
+  return true;
 }
 
 export interface ExternalId {
@@ -324,6 +354,12 @@ export async function matchTitle(kind: Kind, tmdbId: string, deps: Deps): Promis
     }
     return out;
   };
+  /** The `via` of an id that passed the checks: its source's, or 'duplicate'; null when TMDB has it on another title. */
+  const viaOf = async (id: string, source: Via): Promise<Via | null> => {
+    const found = await deps.find(id);
+    if (findAgrees(kind, tmdbId, found)) return source;
+    return await linkedToEmpty(facts, id, found, deps) ? 'duplicate' : null;
+  };
   let reason: Miss;
   if (!facts.russian) reason = 'not-russian';
   else if (facts.cast.size === 0) reason = 'no-cast';
@@ -332,9 +368,10 @@ export async function matchTitle(kind: Kind, tmdbId: string, deps: Deps): Promis
     for (const query of facts.queries) candidates.push(...await deps.suggest(query));
     const picked = pick(facts, candidates);
     if ('id' in picked) {
-      if (!findAgrees(kind, tmdbId, await deps.find(picked.id))) return miss('conflict');
+      const via = await viaOf(picked.id, 'match');
+      if (!via) return miss('conflict');
       if ((await fitting(named.filter((id) => id !== picked.id))).length > 0) return miss('disputed');
-      return { imdb: picked.id, via: 'match', reason: null, year };
+      return { imdb: picked.id, via, reason: null, year };
     }
     reason = picked.reason;
   }
@@ -343,8 +380,9 @@ export async function matchTitle(kind: Kind, tmdbId: string, deps: Deps): Promis
   if (fits.length === 0) return miss('mismatch');
   if (fits.length > 1) return miss('disputed');
   const [imdb] = fits;
-  if (!findAgrees(kind, tmdbId, await deps.find(imdb))) return miss('conflict');
-  return { imdb, via: external.ids.find((id) => id.imdb === imdb)!.via, reason: null, year };
+  const via = await viaOf(imdb, external.ids.find((id) => id.imdb === imdb)!.via);
+  if (!via) return miss('conflict');
+  return { imdb, via, reason: null, year };
 }
 
 export interface Row {
@@ -416,17 +454,19 @@ function warn(message: string): void {
   }
 }
 
-const CHECKS_VERSION = 2;
+const CHECKS_VERSION = 3;
 
 /**
  * What a new kind of check owes the misses stored before it (PRAGMA user_version): every miss is
  * checked again when next shown, but one taken off by hand. Version 1: ids Kinopoisk and the id
- * mappings give; 2: IMDb's datasets.
+ * mappings give; 2: IMDb's datasets; 3: TMDB's empty duplicates, owed to the conflicts alone.
  */
 export function migrate(db: BetterSqlite3.Database): void {
-  if (Number(db.pragma('user_version', { simple: true })) >= CHECKS_VERSION) return;
+  const version = Number(db.pragma('user_version', { simple: true }));
+  if (version >= CHECKS_VERSION) return;
+  const owed = version < 2 ? `reason IS NOT 'rejected'` : `reason = 'conflict'`;
   db.transaction(() => {
-    db.prepare(`UPDATE imdb_match SET expires_at = 0 WHERE imdb IS NULL AND reason IS NOT 'rejected'`).run();
+    db.prepare(`UPDATE imdb_match SET expires_at = 0 WHERE imdb IS NULL AND ${owed}`).run();
     db.pragma(`user_version = ${CHECKS_VERSION}`);
   })();
 }
@@ -866,7 +906,8 @@ export async function withImdbIds(metas: any[], config: any, isMeta: boolean, de
 
 /**
  * The TMDB id (`tmdb:<id>`) a meta asked for by a matched IMDb id is built from; null for any other
- * id. Only our own matches: an IMDb id TMDB knows itself is resolved by the addon as before.
+ * id. Only our own matches: an IMDb id TMDB knows itself is resolved by the addon as before, unless TMDB
+ * has it on an empty duplicate of a title matched here ('duplicate').
  */
 export function tmdbIdForMatchedImdb(type: string, id: string): string | null {
   if (!enabled() || !IMDB_ID.test(String(id ?? '')) || (type !== 'movie' && type !== 'series')) return null;
