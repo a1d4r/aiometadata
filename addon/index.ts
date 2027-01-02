@@ -5901,7 +5901,7 @@ const metaRoute = async function (req, res) {
       // Before the Cinemeta pairs: they need the matched IMDb id.
       const [withImdb] = await require('./lib/imdbMatch').withImdbIds([result.meta], config, true);
       if (withImdb !== result.meta) result = { ...result, meta: withImdb };
-      // Opened by its matched IMDb id: that id, even over a guess the builder made (nameToImdb),
+      // Opened by its matched IMDb id: that id, even over another id the builder found,
       // or Melange takes the meta for another title's.
       if (builtId !== stremioId && result.meta) result = { ...result, meta: { ...result.meta, imdb_id: stremioId } };
       const [withKinopoisk, addLogoInfo, addRussianAnime, addCinemetaPairs, addFranchise] = await Promise.all([

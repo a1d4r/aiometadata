@@ -35,7 +35,7 @@ export async function previewMeta(config: any, userUUID: string, type: Kind, id:
   );
   if (!result?.meta) return null;
   const meta = { ...result.meta };
-  // Opened by its matched IMDb id: that id, even over a guess the builder made (nameToImdb), as in the meta route.
+  // Opened by its matched IMDb id: that id, even over another id the builder found, as in the meta route.
   if (builtId !== id) Object.assign(meta, { id, imdb_id: id, _imdbId: id });
   applyMetaArt(meta, scoped, type, '');
   return meta;

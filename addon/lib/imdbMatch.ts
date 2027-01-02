@@ -548,8 +548,8 @@ function track(ms: number, ok: boolean): void {
 
 /**
  * TMDB straight, not through getTmdb.ts: its makeTmdbRequest fills a missing imdb_id of a
- * /movie/<id> or /tv/<id> answer with its own guess (nameToImdb by title and year, the
- * www.imdb.com scraper), which would pass for TMDB's own id here, and would run the scraper
+ * /movie/<id> or /tv/<id> answer with a guess of its own (the www.imdb.com scraper;
+ * nameToImdb by title and year, off since GUESSES_IMDB_BY_NAME), which would pass for TMDB's own id here, and would run the scraper
  * on every check. Neither request goes through Redis: a match is checked once a month. The URL
  * carries the key, so it is never put in an error.
  */
